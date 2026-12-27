@@ -10,7 +10,7 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use netlink_packet_route::address::AddressAttribute;
 use netlink_packet_route::link::{LinkAttribute, LinkFlags};
 use netlink_packet_route::route::{
-    RouteAddress, RouteMessage, RouteNextHop, RouteNextHopAttribute, RouteProtocol,
+    RouteAddress, RouteAttribute, RouteMessage, RouteNextHop, RouteProtocol,
 };
 use ospf_core::{FibUpdate, RouteEntry};
 use rtnetlink::{Handle, RouteMessageBuilder};
@@ -133,7 +133,7 @@ impl RtnetlinkFibBackend {
             Ok(()) => Ok(()),
             // The kernel also withdraws routes when a link goes down.
             Err(rtnetlink::Error::NetlinkError(err))
-                if err.code == -nix::libc::ESRCH || err.code == -nix::libc::ENOENT =>
+                if err.raw_code() == -nix::libc::ESRCH || err.raw_code() == -nix::libc::ENOENT =>
             {
                 Ok(())
             }
@@ -145,7 +145,7 @@ impl RtnetlinkFibBackend {
     }
 
     async fn resolve_if_indices(&self) -> Result<BTreeMap<String, u32>, NetError> {
-        let mut links = self.handle.link().dump().execute();
+        let mut links = self.handle.link().get().execute();
         let mut map = BTreeMap::new();
         while let Some(link) = links
             .try_next()
@@ -172,7 +172,7 @@ impl RtnetlinkFibBackend {
         let proto = RouteProtocol::Other(RTPROT_OSPF);
         match entry.prefix {
             IpNet::V4(v4) => {
-                let mut builder = RouteMessageBuilder::<Ipv4Addr>::new_static()
+                let mut builder = RouteMessageBuilder::<Ipv4Addr>::new()
                     .destination_prefix(v4.network(), v4.prefix_len())
                     .protocol(proto)
                     .priority(entry.metric);
@@ -195,7 +195,7 @@ impl RtnetlinkFibBackend {
                         rnh.interface_index = if_idx;
                         if let Some(IpAddr::V4(gw)) = nh.gateway {
                             rnh.attributes
-                                .push(RouteNextHopAttribute::Gateway(RouteAddress::Inet(gw)));
+                                .push(RouteAttribute::Gateway(RouteAddress::Inet(gw)));
                         }
                         hops.push(rnh);
                     }
@@ -204,7 +204,7 @@ impl RtnetlinkFibBackend {
                 Ok(builder.build())
             }
             IpNet::V6(v6) => {
-                let mut builder = RouteMessageBuilder::<Ipv6Addr>::new_static()
+                let mut builder = RouteMessageBuilder::<Ipv6Addr>::new()
                     .destination_prefix(v6.network(), v6.prefix_len())
                     .protocol(proto)
                     .priority(entry.metric);
@@ -237,7 +237,8 @@ impl FibBackend for RtnetlinkFibBackend {
                     let msg = Self::build_route_message(entry, &if_map)?;
                     self.handle
                         .route()
-                        .replace(msg)
+                        .add(msg)
+                        .replace()
                         .execute()
                         .await
                         .map_err(|source| NetError::Rtnetlink {
@@ -270,7 +271,7 @@ impl FibBackend for RtnetlinkFibBackend {
 /// Returns [`NetError::Rtnetlink`] if querying links or addresses fails.
 pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>, NetError> {
     let mut by_idx: BTreeMap<u32, KernelInterface> = BTreeMap::new();
-    let mut links = handle.link().dump().execute();
+    let mut links = handle.link().get().execute();
     while let Some(link) = links
         .try_next()
         .await
@@ -306,7 +307,7 @@ pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>
         }
     }
 
-    let mut addrs = handle.address().dump().execute();
+    let mut addrs = handle.address().get().execute();
     while let Some(addr) = addrs
         .try_next()
         .await
