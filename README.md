@@ -68,3 +68,8 @@ make ci   # fmt-check, clippy -D warnings, nextest, llvm-cov >= 80%, cargo-deny,
 ## License
 
 Licensed under [GPL-3.0-only](LICENSE).
+
+## Contributing
+
+Target `develop` with pull requests. The minimum
+supported Rust version is 1.92. Use the pinned toolchain for local checks.
