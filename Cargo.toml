@@ -15,8 +15,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-only"
-repository = "https://github.com/jariassuarez/ospf-rust"
-homepage = "https://github.com/jariassuarez/ospf-rust"
+repository = "https://github.com/Apsis-Networking/ospf-rust"
+homepage = "https://github.com/Apsis-Networking/ospf-rust"
 authors = ["Juan Arias Suarez"]
 publish = false
 
