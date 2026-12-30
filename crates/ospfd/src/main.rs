@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use ospf_config::{ConfigNetworkType, OspfConfig};
+use ospf_config::{ConfigAreaType, ConfigAuth, ConfigNetworkType, OspfConfig};
 use ospf_core::{
-    EngineConfig, InterfaceConfig, NetworkType, OspfAction, OspfEngine, OspfEvent, SpfDelayConfig,
+    AreaConfig, AreaRange, AreaType, AuthConfig, EngineConfig, InterfaceConfig, NetworkType,
+    OspfAction, OspfEngine, OspfEvent, SpfDelayConfig, VirtualLinkConfig,
 };
 use ospf_net::{
     FibBackend, KernelInterface, RawOspfV4Socket, RawOspfV6Socket, RtnetlinkFibBackend,
@@ -99,6 +100,17 @@ fn init_tracing(format: &str) {
     }
 }
 
+fn map_auth(auth: Option<&ConfigAuth>) -> AuthConfig {
+    match auth {
+        None | Some(ConfigAuth::Null) => AuthConfig::Null,
+        Some(ConfigAuth::Simple { password }) => AuthConfig::Simple(password.clone()),
+        Some(ConfigAuth::Md5 { key_id, key }) => AuthConfig::Md5 {
+            key_id: *key_id,
+            key: key.clone(),
+        },
+    }
+}
+
 fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface]) -> EngineConfig {
     let by_name: BTreeMap<&str, &KernelInterface> =
         kernel_ifaces.iter().map(|k| (k.name.as_str(), k)).collect();
@@ -115,24 +127,70 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
             cost: ic.cost,
             hello_interval: ic.hello_interval.unwrap_or(file_cfg.hello_interval),
             dead_interval: ic.dead_interval.unwrap_or(file_cfg.dead_interval),
+            retransmit_interval: ic.retransmit_interval,
+            transmit_delay: ic.transmit_delay,
+            poll_interval: ic.poll_interval,
             priority: ic.priority,
             mtu: kernel.map_or(1500, |k| k.mtu),
             network_type: match ic.network_type {
+                ConfigNetworkType::PointToPoint => NetworkType::PointToPoint,
                 ConfigNetworkType::Broadcast => NetworkType::Broadcast,
-                ConfigNetworkType::PointToPoint
-                | ConfigNetworkType::Nbma
-                | ConfigNetworkType::PointToMultipoint
-                | ConfigNetworkType::Loopback => NetworkType::PointToPoint,
+                ConfigNetworkType::Nbma => NetworkType::Nbma,
+                ConfigNetworkType::PointToMultipoint => NetworkType::PointToMultipoint,
+                ConfigNetworkType::Loopback => NetworkType::Loopback,
             },
             passive: ic.passive,
             up: kernel.is_some_and(|k| k.up),
+            auth: map_auth(ic.auth.as_ref()),
+            static_neighbors: ic.neighbors.clone(),
         });
     }
+    let areas = file_cfg
+        .areas
+        .iter()
+        .map(|a| AreaConfig {
+            id: a.id,
+            area_type: match a.area_type {
+                ConfigAreaType::Normal => AreaType::Normal,
+                ConfigAreaType::Stub {
+                    no_summary,
+                    default_cost,
+                } => AreaType::Stub {
+                    no_summary,
+                    default_cost,
+                },
+            },
+            ranges: a
+                .ranges
+                .iter()
+                .map(|r| AreaRange {
+                    prefix: r.prefix,
+                    advertise: r.advertise,
+                })
+                .collect(),
+        })
+        .collect();
+    let virtual_links = file_cfg
+        .virtual_links
+        .iter()
+        .map(|vl| VirtualLinkConfig {
+            transit_area: vl.transit_area,
+            neighbor_router_id: vl.neighbor_router_id,
+            hello_interval: vl.hello_interval.unwrap_or(file_cfg.hello_interval),
+            dead_interval: vl.dead_interval.unwrap_or(file_cfg.dead_interval),
+            retransmit_interval: vl.retransmit_interval,
+            transmit_delay: vl.transmit_delay,
+            auth: map_auth(vl.auth.as_ref()),
+        })
+        .collect();
     EngineConfig {
         router_id: file_cfg.router_id,
         area: file_cfg.area,
         ipv6_enabled: file_cfg.ipv6,
         redistribute_connected: file_cfg.redistribute_connected,
+        external_metric_type: file_cfg.external_metric_type,
+        external_metric: file_cfg.external_metric,
+        rfc1583_compatibility: file_cfg.rfc1583_compatibility,
         spf_delay: SpfDelayConfig {
             init_delay_ms: file_cfg.spf_delay.init_delay_ms,
             short_delay_ms: file_cfg.spf_delay.short_delay_ms,
@@ -140,6 +198,8 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
             holddown_ms: file_cfg.spf_delay.holddown_ms,
             time_to_learn_ms: file_cfg.spf_delay.time_to_learn_ms,
         },
+        areas,
+        virtual_links,
         interfaces,
         connected_v4: Vec::new(),
         connected_v6: Vec::new(),

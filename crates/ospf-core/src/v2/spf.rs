@@ -329,6 +329,7 @@ mod tests {
             network_type: crate::NetworkType::Broadcast,
             passive: false,
             up: true,
+            ..InterfaceConfig::default()
         }];
         let mut peer_ips = BTreeMap::new();
         peer_ips.insert(("eth0".to_string(), dr_ip), dr_ip);

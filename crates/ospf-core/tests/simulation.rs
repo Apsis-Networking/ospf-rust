@@ -171,6 +171,7 @@ fn p2p_iface(
         network_type: NetworkType::PointToPoint,
         passive: false,
         up: true,
+        ..InterfaceConfig::default()
     }
 }
 
@@ -190,6 +191,7 @@ fn lo_iface(v4: Ipv4Addr, v6: Ipv6Addr) -> InterfaceConfig {
         network_type: NetworkType::PointToPoint,
         passive: true,
         up: true,
+        ..InterfaceConfig::default()
     }
 }
 
@@ -250,6 +252,7 @@ fn three_router_dual_stack_chain_converges_and_installs_routes() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
     bus.add_router(
@@ -281,6 +284,7 @@ fn three_router_dual_stack_chain_converges_and_installs_routes() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
     bus.add_router(
@@ -304,6 +308,7 @@ fn three_router_dual_stack_chain_converges_and_installs_routes() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
 
@@ -379,6 +384,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
     bus.add_router(
@@ -396,6 +402,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
     bus.add_router(
@@ -413,6 +420,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
     bus.add_router(
@@ -430,6 +438,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
             ],
             connected_v4: vec![],
             connected_v6: vec![],
+            ..EngineConfig::default()
         },
     );
 

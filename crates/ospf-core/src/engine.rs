@@ -55,6 +55,21 @@ impl OspfEngine {
         &self.installed_rib
     }
 
+    /// Return the current OSPFv2 interface FSM state for `iface_name`.
+    #[must_use]
+    pub fn interface_state_v2(&self, iface_name: &str) -> Option<crate::InterfaceState> {
+        self.v2.interface_state(iface_name)
+    }
+
+    /// Return the elected `(DR, BDR)` IPv4 addresses on `iface_name`.
+    #[must_use]
+    pub fn interface_dr_bdr_v2(
+        &self,
+        iface_name: &str,
+    ) -> Option<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+        self.v2.interface_dr_bdr(iface_name)
+    }
+
     /// Produce a serializable status snapshot for `ospf-rpc` / `ospfctl`.
     #[must_use]
     pub fn snapshot(&self, now_ms: u64) -> EngineSnapshot {
@@ -141,6 +156,8 @@ impl OspfEngine {
     }
 
     fn on_tick(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {
+        let changed_v2 = self.v2.on_tick(&self.config, now_ms, actions);
+
         let ifaces: Vec<InterfaceConfig> = self.config.interfaces.clone();
         for iface in &ifaces {
             if !iface.up || iface.passive {
@@ -148,7 +165,6 @@ impl OspfEngine {
             }
             let due = self.next_hello_ms.get(&iface.name).copied().unwrap_or(0);
             if now_ms >= due {
-                self.v2.emit_hello(&self.config, iface, actions);
                 if self.config.ipv6_enabled {
                     self.v3.emit_hello(&self.config, iface, actions);
                 }
@@ -158,7 +174,6 @@ impl OspfEngine {
             }
         }
 
-        let changed_v2 = self.v2.expire_neighbors(&self.config, now_ms, actions);
         let changed_v3 = self.v3.expire_neighbors(&self.config, now_ms, actions);
 
         let mut aged_out = false;
@@ -203,6 +218,9 @@ impl OspfEngine {
         }
         if up {
             self.next_hello_ms.insert(iface_name.to_string(), now_ms);
+            if let Some(iface) = self.iface(iface_name).cloned() {
+                self.v2.on_link_up(&iface, now_ms);
+            }
         } else {
             self.v2.on_link_down(iface_name);
             self.v3.on_link_down(iface_name);
@@ -224,7 +242,7 @@ impl OspfEngine {
             .filter(|i| i.up && !i.passive)
             .map(|i| i.name.clone())
             .collect();
-        self.v2.retain_interfaces(&valid_ifaces);
+        self.v2.on_config_updated(&new_config, now_ms);
         self.v3.retain_interfaces(&valid_ifaces);
         self.spf_delay.update_config(new_config.spf_delay);
         self.config = new_config;

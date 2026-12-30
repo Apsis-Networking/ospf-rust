@@ -13,8 +13,9 @@ pub use events::{OspfAction, OspfEvent};
 pub use rib::diff_rib;
 pub use spf_delay::SpfDelay;
 pub use types::{
-    EngineConfig, EngineSnapshot, FibUpdate, InterfaceConfig, LsdbEntrySnapshot, NeighborSnapshot,
-    NeighborState, NetworkType, Nexthop, RouteEntry, SpfDelayConfig,
+    AreaConfig, AreaRange, AreaType, AuthConfig, EngineConfig, EngineSnapshot, FibUpdate,
+    InterfaceConfig, InterfaceState, LsdbEntrySnapshot, NeighborSnapshot, NeighborState,
+    NetworkType, Nexthop, RouteEntry, SpfDelayConfig, VirtualLinkConfig,
 };
 pub use v2::spf::compute_spf_v2;
 pub use v3::spf::compute_spf_v3;
