@@ -115,8 +115,8 @@ pub enum AreaType {
 /// ABR address range summarization entry (RFC 2328 §3.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AreaRange {
-    /// Summarized IPv4 prefix.
-    pub prefix: Ipv4Net,
+    /// Summarized IPv4 or IPv6 prefix.
+    pub prefix: IpNet,
     /// Advertise aggregate if true, suppress if false.
     pub advertise: bool,
 }

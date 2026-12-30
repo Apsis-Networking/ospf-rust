@@ -1,4 +1,6 @@
-//! Combine area paths, ABR summaries and external destinations in preference order.
+#[cfg(test)]
+#[path = "summary_tests.rs"]
+mod tests;
 use super::{
     EngineConfig, Ipv4Addr, LsaBodyV3, NeighborState, OspfAction, V3Engine, lsdb::Scope, spf,
 };
@@ -74,6 +76,7 @@ impl V3Engine {
 
     fn summaries(&self, config: &EngineConfig, areas: &mut Areas, inter: &mut Paths) {
         let abr = areas.len() > 1;
+        let mut candidates = BTreeMap::new();
         for ((scope, lsa_key), lsa) in &self.lsdb {
             let Scope::Area(a) = scope else {
                 continue;
@@ -102,10 +105,19 @@ impl V3Engine {
                 LsaBodyV3::InterRouter { router, metric, .. }
                     if metric < LS_INFINITY && router != config.router_id =>
                 {
-                    let candidate = (cost.saturating_add(metric), hops.clone(), 2);
-                    paths.routers.entry(router).or_insert(candidate);
+                    insert_route(
+                        &mut candidates,
+                        (*a, router),
+                        cost.saturating_add(metric),
+                        hops,
+                    );
                 }
                 _ => {}
+            }
+        }
+        for ((area, router), (cost, hops)) in candidates {
+            if let Some(paths) = areas.get_mut(&area) {
+                paths.routers.entry(router).or_insert((cost, hops, 2));
             }
         }
     }
@@ -126,13 +138,20 @@ impl V3Engine {
             let Some(net) = destination(ext.prefix) else {
                 continue;
             };
-            let Some((cost, hops, _)) = areas
+            let mut reachable = None;
+            for (cost, hops, _) in areas
                 .iter()
                 .filter(|(a, _)| *scope == Scope::As || *scope == Scope::Area(**a))
                 .filter_map(|(_, p)| p.routers.get(&lsa_key.advertising_router))
                 .filter(|r| r.2 & 2 != 0)
-                .min_by_key(|r| r.0)
-            else {
+            {
+                crate::rib::merge_path(
+                    reachable.get_or_insert_with(|| (*cost, hops.clone())),
+                    *cost,
+                    hops,
+                );
+            }
+            let Some((cost, hops)) = reachable else {
                 continue;
             };
             let (base, via) =
@@ -160,7 +179,7 @@ impl V3Engine {
                         continue;
                     }
                 } else {
-                    (*cost, hops.clone())
+                    (cost, hops)
                 };
             let metric = if ext.type2 {
                 ext.metric

@@ -390,41 +390,22 @@ fn apply_area_ranges(
     summary_routes: &[SummaryCandidate],
     target_area: Ipv4Addr,
 ) -> Vec<(Ipv4Addr, Ipv4Addr, u32)> {
-    let mut best: BTreeMap<(Ipv4Addr, Ipv4Addr), u32> = BTreeMap::new();
+    let mut summaries = crate::ranges::Summaries::default();
     for cand in summary_routes {
-        if cand.source_area == target_area {
-            continue;
-        }
-        // Check if cand falls inside an area range configured for cand.source_area
-        let range = config
-            .areas
-            .iter()
-            .find(|a| a.id == cand.source_area)
-            .and_then(|a| {
-                a.ranges.iter().find(|r| {
-                    let cand_plen = u32::from(cand.mask).leading_ones();
-                    r.prefix.contains(&cand.network)
-                        && u32::from(r.prefix.prefix_len()) <= cand_plen
-                })
-            });
-
-        if let Some(r) = range {
-            if !r.advertise {
-                continue;
-            }
-            let key = (r.prefix.network(), r.prefix.netmask());
-            // RFC 2328 §12.4.3: Aggregate metric is the largest cost of any covered component.
-            best.entry(key)
-                .and_modify(|m| *m = (*m).max(cand.metric))
-                .or_insert(cand.metric);
-        } else {
-            let key = (cand.network, cand.mask);
-            best.entry(key)
-                .and_modify(|m| *m = (*m).min(cand.metric))
-                .or_insert(cand.metric);
+        if cand.source_area != target_area
+            && let Ok(net) = ipnet::Ipv4Net::with_netmask(cand.network, cand.mask)
+        {
+            summaries.add(config, cand.source_area, net.into(), cand.metric);
         }
     }
-    best.into_iter().map(|((n, m), c)| (n, m, c)).collect()
+    summaries
+        .finish()
+        .into_iter()
+        .filter_map(|(net, cost)| match net {
+            ipnet::IpNet::V4(n) => Some((n.network(), n.netmask(), cost)),
+            ipnet::IpNet::V6(_) => None,
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_lines)]

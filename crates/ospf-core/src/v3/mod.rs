@@ -3,6 +3,7 @@
 mod border;
 mod broadcast;
 mod exchange;
+mod external;
 mod flooding;
 mod hello;
 mod lsdb;

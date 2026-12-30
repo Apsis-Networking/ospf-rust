@@ -5,7 +5,7 @@ mod validate;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use ipnet::Ipv4Net;
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -88,8 +88,8 @@ pub enum ConfigAreaType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaRangeFileConfig {
-    /// Summarized IPv4 prefix.
-    pub prefix: Ipv4Net,
+    /// Summarized IPv4 or IPv6 prefix.
+    pub prefix: IpNet,
     /// Whether to advertise this aggregate into other areas (false = suppress).
     #[serde(default = "default_true")]
     pub advertise: bool,
@@ -409,6 +409,7 @@ areas:
     ranges:
       - prefix: 10.1.0.0/16
         advertise: true
+      - prefix: 2001:db8::/32
   - id: 0.0.0.2
     area_type:
       type: normal

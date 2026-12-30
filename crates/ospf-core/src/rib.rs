@@ -36,24 +36,28 @@ pub(crate) fn relax_vertex<V: Ord + Copy>(
 }
 
 /// Insert or merge an ECMP route candidate into a prefix map.
-pub(crate) fn insert_route(
-    routes: &mut BTreeMap<IpNet, (u32, BTreeSet<Nexthop>)>,
-    prefix: IpNet,
+pub(crate) fn insert_route<K: Ord>(
+    routes: &mut BTreeMap<K, (u32, BTreeSet<Nexthop>)>,
+    prefix: K,
     cost: u32,
     hops: &BTreeSet<Nexthop>,
 ) {
-    match routes.get_mut(&prefix) {
-        None => {
-            routes.insert(prefix, (cost, hops.clone()));
-        }
-        Some((best, existing)) if cost < *best => {
-            *best = cost;
-            existing.clone_from(hops);
-        }
-        Some((best, existing)) if cost == *best => {
-            existing.extend(hops.iter().cloned());
-        }
-        Some(_) => {}
+    routes
+        .entry(prefix)
+        .and_modify(|p| merge_path(p, cost, hops))
+        .or_insert_with(|| (cost, hops.clone()));
+}
+
+pub(crate) fn merge_path(
+    (best, existing): &mut (u32, BTreeSet<Nexthop>),
+    cost: u32,
+    hops: &BTreeSet<Nexthop>,
+) {
+    if cost < *best {
+        *best = cost;
+        existing.clone_from(hops);
+    } else if cost == *best {
+        existing.extend(hops.iter().cloned());
     }
 }
 

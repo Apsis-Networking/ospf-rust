@@ -143,3 +143,10 @@ the daemon account. The daemon creates the sequence file with mode 0600
 and reserves a new transmit epoch on each bind. Keep it across restarts.
 Replace the key if sequence state is lost or restored from a backup.
 Use either this mechanism or `ipsec_reqid` on a link. Both require IPv6.
+
+### Area summaries
+
+Each entry under `areas[].ranges` takes an IPv4 or IPv6 `prefix` and an
+optional `advertise` flag. The most specific covering range applies in the
+source area. The ABR advertises the range at its highest component cost.
+Set `advertise: false` to suppress the covered prefixes.
