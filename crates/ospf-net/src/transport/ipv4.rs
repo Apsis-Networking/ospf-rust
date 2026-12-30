@@ -103,6 +103,20 @@ impl RawOspfV4Socket {
     ///
     /// Returns [`NetError`] on socket send failure.
     pub async fn send_to(&self, dst: Ipv4Addr, payload: &[u8]) -> Result<(), NetError> {
+        self.send_with_ttl(dst, payload, 1).await
+    }
+
+    /// Send with an explicit unicast TTL for multi-hop virtual links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if setting the TTL or sending fails.
+    pub async fn send_with_ttl(
+        &self,
+        dst: Ipv4Addr,
+        payload: &[u8],
+        ttl: u8,
+    ) -> Result<(), NetError> {
         let sockaddr = SockaddrIn::from(SocketAddrV4::new(dst, 0));
         loop {
             let mut guard = self.inner.writable().await.map_err(|source| NetError::Io {
@@ -110,6 +124,9 @@ impl RawOspfV4Socket {
                 source,
             })?;
             match guard.try_io(|inner| {
+                if !dst.is_multicast() {
+                    socket2::SockRef::from(inner.get_ref()).set_ttl_v4(u32::from(ttl))?;
+                }
                 sendto(inner.as_raw_fd(), payload, &sockaddr, MsgFlags::empty())
                     .map(|_| ())
                     .map_err(|e| std::io::Error::from_raw_os_error(e as i32))

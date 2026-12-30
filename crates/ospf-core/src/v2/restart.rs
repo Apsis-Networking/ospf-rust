@@ -78,6 +78,7 @@ impl V2Engine {
                         local_iface: v.local_iface.clone()?,
                         local_ip: v.local_ip?,
                         peer_ip: v.peer_ip?,
+                        gateway: v.gateway,
                         cost: v.cost,
                     };
                     Some((v.iface_name.clone(), (info, v.crypto_seq)))

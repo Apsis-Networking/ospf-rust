@@ -470,7 +470,10 @@ fn v2_replies_to_older_lsa_with_newer_copy() -> Result {
     });
     let mut older = None;
     for action in actions {
-        if let OspfAction::SendV2 { iface, dst, bytes } = action {
+        if let OspfAction::SendV2 {
+            iface, dst, bytes, ..
+        } = action
+        {
             older = Some(OspfEvent::PacketV2 {
                 iface,
                 dst,

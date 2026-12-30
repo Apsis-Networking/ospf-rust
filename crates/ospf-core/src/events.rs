@@ -67,6 +67,8 @@ pub enum OspfAction {
         iface: String,
         /// Destination IPv4 address (multicast or neighbor unicast).
         dst: Ipv4Addr,
+        /// IPv4 time to live, one except for virtual links.
+        ttl: u8,
         /// Encoded OSPFv2 packet bytes.
         bytes: Vec<u8>,
     },

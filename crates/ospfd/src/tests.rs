@@ -65,6 +65,7 @@ async fn apply_actions_and_prepare_socket_listener_work() {
         ipnet::IpNet::V4(ipnet::Ipv4Net::new(Ipv4Addr::new(10, 9, 0, 0), 24).unwrap_or_default());
     let actions = vec![
         OspfAction::SendV2 {
+            ttl: 1,
             iface: "eth0".to_string(),
             dst: Ipv4Addr::new(224, 0, 0, 5),
             bytes: vec![],

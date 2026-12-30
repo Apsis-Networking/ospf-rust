@@ -83,7 +83,7 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
                 lo(r3, area1),
                 p2p(
                     "eth0",
-                    Ipv4Net::new(Ipv4Addr::new(10, 1, 23, 2), 30).unwrap_or_default(),
+                    Ipv4Net::new(Ipv4Addr::new(10, 1, 53, 2), 30).unwrap_or_default(),
                     area1,
                     10,
                 ),
@@ -119,7 +119,32 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
     bus.attach("l12", "R1", "eth0");
     bus.attach("l12", "R2", "eth0");
     bus.attach("l23", "R2", "eth1");
-    bus.attach("l23", "R3", "eth0");
+    bus.add_router(
+        "Transit",
+        EngineConfig {
+            router_id: Ipv4Addr::new(10, 255, 0, 5),
+            area: area1,
+            spf_delay: fast_spf(),
+            interfaces: vec![
+                p2p(
+                    "left",
+                    Ipv4Net::new(Ipv4Addr::new(10, 1, 23, 2), 30).unwrap_or_default(),
+                    area1,
+                    10,
+                ),
+                p2p(
+                    "right",
+                    Ipv4Net::new(Ipv4Addr::new(10, 1, 53, 1), 30).unwrap_or_default(),
+                    area1,
+                    10,
+                ),
+            ],
+            ..EngineConfig::default()
+        },
+    );
+    bus.attach("l23", "Transit", "left");
+    bus.attach("l53", "Transit", "right");
+    bus.attach("l53", "R3", "eth0");
     bus.attach("l34", "R3", "eth1");
     bus.attach("l34", "R4", "eth0");
 
@@ -148,6 +173,12 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
         bus.routers["R1"].routes().iter().any(|r| r.prefix == r4_lo),
         "R1 should reach R4 loopback across virtual link"
     );
+    assert!(bus.routers["R2"].routes().iter().any(|r| {
+        r.prefix == r4_lo
+            && r.nexthops
+                .iter()
+                .any(|n| n.gateway == Some(Ipv4Addr::new(10, 1, 23, 2).into()))
+    }));
     restart_border(&mut bus, r2_snap.neighbors.len());
     assert!(bus.routers["R1"].routes().iter().any(|r| r.prefix == r4_lo));
 }

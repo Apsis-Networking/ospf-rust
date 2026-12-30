@@ -32,6 +32,8 @@ pub struct VirtualLinkRuntime {
     pub local_ip: Option<Ipv4Addr>,
     /// Remote ABR's IPv4 address in the transit area.
     pub peer_ip: Option<Ipv4Addr>,
+    /// Transit-area next hop to the remote endpoint.
+    pub gateway: Option<Ipv4Addr>,
     /// Computed OSPF cost across the transit area.
     pub cost: u16,
     /// Next Hello transmission deadline (ms).
@@ -55,6 +57,7 @@ impl VirtualLinkRuntime {
             local_iface: None,
             local_ip: None,
             peer_ip: None,
+            gateway: None,
             cost: 1,
             next_hello_ms: 0,
             crypto_seq: 1,
@@ -103,6 +106,8 @@ impl VirtualLinkRuntime {
             let changed = self.state != InterfaceState::PointToPoint
                 || self.peer_ip != Some(info.peer_ip)
                 || self.local_ip != Some(info.local_ip)
+                || self.local_iface.as_ref() != Some(&info.local_iface)
+                || self.gateway != info.gateway
                 || self.cost != info.cost;
             if self.state != InterfaceState::PointToPoint {
                 self.next_hello_ms = now_ms;
@@ -111,6 +116,7 @@ impl VirtualLinkRuntime {
             self.local_iface = Some(info.local_iface.clone());
             self.local_ip = Some(info.local_ip);
             self.peer_ip = Some(info.peer_ip);
+            self.gateway = info.gateway;
             self.cost = info.cost.max(1);
             changed
         } else {
@@ -119,6 +125,7 @@ impl VirtualLinkRuntime {
             self.local_iface = None;
             self.local_ip = None;
             self.peer_ip = None;
+            self.gateway = None;
             changed
         }
     }
@@ -162,6 +169,7 @@ impl VirtualLinkRuntime {
         let seq = self.crypto_seq;
         self.crypto_seq = self.crypto_seq.wrapping_add(1);
         actions.push(OspfAction::SendV2 {
+            ttl: u8::MAX,
             iface: out_iface.clone(),
             dst,
             bytes: encode_authenticated(&pkt, &self.config.auth.to_wire(), seq),

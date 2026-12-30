@@ -105,7 +105,9 @@ impl VirtualBus {
             let actions = engine.handle_event(event);
             for action in actions {
                 match action {
-                    OspfAction::SendV2 { iface, dst, bytes } => {
+                    OspfAction::SendV2 {
+                        iface, dst, bytes, ..
+                    } => {
                         if let Some((peer, peer_if)) =
                             self.links.get(&(target.clone(), iface.clone()))
                         {

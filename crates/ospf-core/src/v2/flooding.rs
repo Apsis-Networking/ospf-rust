@@ -215,6 +215,7 @@ pub fn flood_scoped(
                 };
                 for &dst in &dsts {
                     actions.push(OspfAction::SendV2 {
+                        ttl: 1,
                         iface: iface_name.clone(),
                         dst,
                         bytes: encode_authenticated(&pkt, &auth, rt.next_crypto_seq()),
@@ -253,6 +254,7 @@ pub fn flood_scoped(
                 let seq = vl.crypto_seq;
                 vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
                 actions.push(OspfAction::SendV2 {
+                    ttl: u8::MAX,
                     iface: phys_iface.clone(),
                     dst,
                     bytes: encode_authenticated(&pkt, &vl.config.auth.to_wire(), seq),

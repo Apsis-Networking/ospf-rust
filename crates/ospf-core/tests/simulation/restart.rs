@@ -114,7 +114,9 @@ fn deliver(
 ) -> Result<Vec<OspfAction>, Box<dyn std::error::Error>> {
     let peer = bus.routers.get_mut(target).ok_or("missing engine")?;
     let event = match action {
-        OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
+        OspfAction::SendV2 {
+            iface, dst, bytes, ..
+        } => OspfEvent::PacketV2 {
             iface,
             src: if target == "2" {
                 "192.0.2.1"

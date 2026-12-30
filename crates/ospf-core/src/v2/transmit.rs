@@ -166,6 +166,7 @@ impl V2Engine {
                 vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
                 let bytes = encode_authenticated(pkt, &vl.config.auth.to_wire(), seq);
                 actions.push(OspfAction::SendV2 {
+                    ttl: u8::MAX,
                     iface: phys,
                     dst,
                     bytes,
@@ -177,6 +178,7 @@ impl V2Engine {
         let seq = rt.next_crypto_seq();
         let bytes = encode_authenticated(pkt, &iface.auth.to_wire(), seq);
         actions.push(OspfAction::SendV2 {
+            ttl: 1,
             iface: iface.name.clone(),
             dst,
             bytes,

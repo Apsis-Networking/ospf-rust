@@ -86,12 +86,38 @@ impl MultiNetBus {
             };
             let actions = engine.handle_event(event);
             for action in actions {
-                if let OspfAction::SendV2 { iface, dst, bytes } = action {
+                if let OspfAction::SendV2 {
+                    iface,
+                    dst,
+                    bytes,
+                    ttl,
+                } = action
+                {
                     let src = self
                         .iface_ip
                         .get(&(target.clone(), iface.clone()))
                         .copied()
                         .unwrap_or(Ipv4Addr::UNSPECIFIED);
+                    if ttl > 1 {
+                        assert!(!dst.is_multicast());
+                        assert_eq!(bytes.get(8..12), Some([0; 4].as_slice()));
+                        if let Some(((peer, peer_if), _)) =
+                            self.iface_ip.iter().find(|(_, ip)| **ip == dst)
+                        {
+                            queue.push_back((
+                                peer.clone(),
+                                OspfEvent::PacketV2 {
+                                    iface: peer_if.clone(),
+                                    src,
+                                    dst,
+                                    ttl: Some(ttl - 1),
+                                    bytes,
+                                    now_ms: self.now_ms,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
                     if let Some(seg) = self.port_to_seg.get(&(target.clone(), iface)).cloned()
                         && let Some(members) = self.segments.get(&seg)
                     {

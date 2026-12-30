@@ -132,9 +132,14 @@ pub(super) async fn apply_actions(
 ) {
     for action in actions {
         match action {
-            OspfAction::SendV2 { iface, dst, bytes } => {
+            OspfAction::SendV2 {
+                iface,
+                dst,
+                bytes,
+                ttl,
+            } => {
                 if let Some(sock) = sockets.v4.get(&iface)
-                    && let Err(err) = sock.send_to(dst, &bytes).await
+                    && let Err(err) = sock.send_with_ttl(dst, &bytes, ttl).await
                 {
                     warn!(%iface, %dst, %err, "failed to send OSPFv2 packet");
                 }

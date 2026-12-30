@@ -63,6 +63,9 @@ pub struct VlinkEndpointInfo {
     pub local_ip: Ipv4Addr,
     /// Remote ABR's IPv4 address inside the transit area.
     pub peer_ip: Ipv4Addr,
+    /// Transit-area next hop to the remote endpoint.
+    #[serde(default)]
+    pub gateway: Option<Ipv4Addr>,
     /// Intra-area OSPF cost across the transit area.
     pub cost: u16,
 }
@@ -203,6 +206,10 @@ pub fn compute_full_spf_v2(
                         local_iface: local_iface.name.clone(),
                         local_ip: local_v4.addr(),
                         peer_ip: remote_ip,
+                        gateway: match first_hop.gateway {
+                            Some(std::net::IpAddr::V4(ip)) => Some(ip),
+                            _ => None,
+                        },
                         cost: u16::try_from(r.cost).unwrap_or(u16::MAX),
                     },
                 );
