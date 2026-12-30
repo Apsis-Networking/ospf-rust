@@ -125,6 +125,16 @@ fn validate_interfaces(cfg: &OspfConfig) -> Result<(), ConfigError> {
                 iface.name
             )));
         }
+        if cfg.ipv6
+            && !iface.passive
+            && iface.network_type != ConfigNetworkType::Loopback
+            && di > u32::from(u16::MAX)
+        {
+            return Err(ConfigError::Validation(format!(
+                "interface {} IPv6 dead interval exceeds 65535",
+                iface.name
+            )));
+        }
         if !iface.passive && iface.network_type != ConfigNetworkType::Loopback && iface.cost == 0 {
             return Err(ConfigError::Validation(format!(
                 "non-passive interface {} must have cost >= 1",
@@ -232,5 +242,19 @@ fn esp_requires_ipv6_and_nonzero_request_id() {
             "router_id: 1.1.1.1\nipv6: {enabled}\ninterfaces:\n  - name: test\n    ipsec_reqid: {id}\n"
         );
         assert_eq!(OspfConfig::from_yaml_str(&text).is_ok(), valid);
+    }
+}
+
+#[test]
+fn v3_dead_interval_limit() {
+    for (enabled, limit, valid) in [
+        (true, 65536, false),
+        (true, 65535, true),
+        (false, 65536, true),
+    ] {
+        let yaml = format!(
+            "router_id: 1.1.1.1\nipv6: {enabled}\ndead_interval: {limit}\ninterfaces: [{{name: lan}}]"
+        );
+        assert_eq!(OspfConfig::from_yaml_str(&yaml).is_ok(), valid);
     }
 }

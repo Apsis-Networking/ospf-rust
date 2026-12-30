@@ -127,3 +127,16 @@ fn physical_name() -> Result {
     assert!(!e.handle_event(OspfEvent::Tick { now_ms: 100 }).is_empty());
     Ok(())
 }
+
+#[test]
+fn v3_dead_interval() -> Result {
+    let mut a = cfg(1)?;
+    let mut b = cfg(2)?;
+    for cfg in [&mut a, &mut b] {
+        cfg.interfaces[0].dead_interval = 65536;
+    }
+    let bus = pair(a, b);
+    let n = bus.routers["b"].snapshot(0).neighbors;
+    assert_eq!(n.len(), 2, "{n:?}");
+    Ok(())
+}

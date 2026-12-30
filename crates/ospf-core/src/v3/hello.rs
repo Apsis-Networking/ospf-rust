@@ -17,14 +17,14 @@ impl V3Engine {
     ) -> bool {
         if hello.options & 0xa != super::options(config, iface.area) & 0xa
             || hello.hello_interval != iface.hello_interval
-            || u32::from(hello.dead_interval) != iface.dead_interval
+            || hello.dead_interval != u16::try_from(iface.dead_interval).unwrap_or(u16::MAX)
         {
             return false;
         }
         let Some(local_ll) = iface.ipv6_link_local else {
             return false;
         };
-        let dead_at = now_ms.saturating_add(u64::from(iface.dead_interval) * 1000);
+        let dead_at = now_ms.saturating_add(u64::from(hello.dead_interval) * 1000);
         let key = (iface.name.clone(), peer_rid);
         if !crate::limits::admit(
             self.neighbors.len(),
