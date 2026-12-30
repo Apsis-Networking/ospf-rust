@@ -183,3 +183,58 @@ fn nssa_range_replaces_component_outside_area() -> Result<(), Box<dyn std::error
     }
     Ok(())
 }
+
+#[test]
+fn border_router_flushes_summaries_when_it_loses_its_second_area() {
+    let mut bus = border_network(AreaType::Normal);
+    let border = bus.routers["R2"].config().router_id;
+    let summaries = |bus: &MultiNetBus| {
+        bus.routers["R1"]
+            .snapshot(bus.now_ms)
+            .lsdb
+            .into_iter()
+            .filter(|l| {
+                l.advertising_router == border && l.ls_type == 3 && l.age < ospf_wire::MAX_AGE
+            })
+            .count()
+    };
+    assert!(summaries(&bus) > 0);
+    bus.drain(VecDeque::from([(
+        "R2".into(),
+        OspfEvent::LinkStateChanged {
+            iface: "eth1".into(),
+            up: false,
+            now_ms: bus.now_ms,
+        },
+    )]));
+    for _ in 0..30 {
+        bus.step(100);
+    }
+    assert_eq!(summaries(&bus), 0);
+}
+
+#[test]
+fn stable_border_refreshes_network_and_asbr_summaries() {
+    let mut bus = border_network(AreaType::Normal);
+    let border = bus.routers["R2"].config().router_id;
+    let summaries = |bus: &MultiNetBus| {
+        bus.routers["R3"]
+            .snapshot(bus.now_ms)
+            .lsdb
+            .into_iter()
+            .filter(|l| l.advertising_router == border && matches!(l.ls_type, 3 | 4))
+            .map(|l| ((l.ls_type, l.link_state_id), l.sequence_number))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let initial = summaries(&bus);
+    for ty in [3, 4] {
+        assert!(initial.keys().any(|(t, _)| *t == ty));
+    }
+    for _ in 0..=ospf_wire::LS_REFRESH_TIME {
+        bus.step(1000);
+    }
+    let refreshed = summaries(&bus);
+    for (key, seq) in initial {
+        assert!(refreshed.get(&key).is_some_and(|s| *s > seq), "{key:?}");
+    }
+}

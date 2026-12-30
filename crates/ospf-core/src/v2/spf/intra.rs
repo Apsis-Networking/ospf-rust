@@ -6,8 +6,10 @@ use super::{
 /// Vertex in the OSPFv2 SPF graph (router or transit network).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum VertexV2 {
-    Router(Ipv4Addr),
+    // Expand networks first on a cost tie. Their zero-cost edges can add
+    // equal-cost first hops before the attached routers propagate them.
     Network(Ipv4Addr),
+    Router(Ipv4Addr),
 }
 
 pub(super) struct ReachableRouter {
@@ -116,20 +118,20 @@ pub(super) fn run_area_dijkstra(
                 };
                 for &attached in &nlsa.attached_routers {
                     let target = VertexV2::Router(attached);
-                    if !has_back_link_v2_from_net(dr_ip, attached, &router_lsas) {
+                    let Some(address) = transit_address(dr_ip, attached, &router_lsas) else {
                         continue;
-                    }
-                    if u_hops.is_empty() {
-                        continue;
-                    }
-                    relax_vertex(
-                        target,
-                        cost,
-                        u_hops.clone(),
-                        &mut dist,
-                        &mut first_hops,
-                        &mut heap,
-                    );
+                    };
+                    // A directly attached network has only an outgoing interface.
+                    // Resolve its gateway from the attached router's backlink.
+                    let hops = u_hops
+                        .iter()
+                        .cloned()
+                        .map(|mut hop| {
+                            hop.gateway.get_or_insert(IpAddr::V4(address));
+                            hop
+                        })
+                        .collect();
+                    relax_vertex(target, cost, hops, &mut dist, &mut first_hops, &mut heap);
                 }
             }
         }
@@ -211,16 +213,19 @@ fn has_back_link_v2(
     }
 }
 
-fn has_back_link_v2_from_net(
+fn transit_address(
     dr_ip: Ipv4Addr,
     attached_router: Ipv4Addr,
     router_lsas: &BTreeMap<Ipv4Addr, &LsaV2>,
-) -> bool {
-    router_lsas.get(&attached_router).is_some_and(|lsa| {
-        matches!(&lsa.body, LsaBodyV2::Router(r) if r.links.iter().any(|l| {
-            l.link_type == RouterLinkType::Transit && l.link_id == dr_ip
-        }))
-    })
+) -> Option<Ipv4Addr> {
+    let LsaBodyV2::Router(router) = &router_lsas.get(&attached_router)?.body else {
+        return None;
+    };
+    router
+        .links
+        .iter()
+        .find(|l| l.link_type == RouterLinkType::Transit && l.link_id == dr_ip)
+        .map(|l| l.link_data)
 }
 
 fn resolve_root_hop_v2(
@@ -241,10 +246,14 @@ fn resolve_root_hop_v2(
             continue;
         }
         if iface.ipv4.is_some_and(|net| net.addr() == link_data) {
-            let gw = peer_ips
-                .get(&(iface.name.clone(), link_id))
-                .copied()
-                .map(IpAddr::V4);
+            let gw = if link_type == RouterLinkType::Transit {
+                None
+            } else {
+                peer_ips
+                    .get(&(iface.name.clone(), link_id))
+                    .copied()
+                    .map(IpAddr::V4)
+            };
             hops.insert(Nexthop {
                 interface: iface.name.clone(),
                 gateway: gw,

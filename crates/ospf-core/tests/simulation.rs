@@ -228,3 +228,19 @@ mod v3;
 
 #[path = "simulation/restart.rs"]
 mod restart;
+
+#[test]
+fn irregular_ticks_preserve_partial_seconds_in_both_databases() {
+    let mut engine = OspfEngine::new(EngineConfig {
+        ipv6_enabled: true,
+        ..Default::default()
+    });
+    for now_ms in [1_500, 2_500, 3_000] {
+        engine.handle_event(OspfEvent::Tick { now_ms });
+    }
+    let snap = engine.snapshot(3_000);
+    for family in ["ipv4", "ipv6"] {
+        let lsa = snap.lsdb.iter().find(|l| l.family == family);
+        assert_eq!(lsa.map(|l| l.age), Some(3), "{family}");
+    }
+}

@@ -19,11 +19,6 @@ impl V2Engine {
             .filter(|(_, n)| n.state == NeighborState::Full)
             .map(|(k, n)| (k.clone(), n.src_ip))
             .collect();
-        for (if_name, rt) in &self.ifaces {
-            if !rt.dr.is_unspecified() {
-                peer_ips.insert((if_name.clone(), rt.dr), rt.dr);
-            }
-        }
         for vl in &self.vlinks {
             if let (Some(local_if), Some(peer_ip)) = (&vl.local_iface, vl.peer_ip) {
                 peer_ips.insert((local_if.clone(), vl.config.neighbor_router_id), peer_ip);

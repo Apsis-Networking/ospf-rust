@@ -215,3 +215,29 @@ fn exchange_retries_lost_packets_and_pages_large_databases()
     assert!(bus.largest_packet <= 1240);
     Ok(())
 }
+
+#[test]
+fn down_interface_allows_remote_ipv6_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = chain(NetworkType::PointToPoint, AreaType::Normal)?;
+    let prefix = "2001:db8::2/128".parse::<IpNet>()?;
+    let learned = |bus: &VirtualBus| bus.routers["1"].routes().iter().any(|r| r.prefix == prefix);
+    assert!(learned(&bus));
+    let engine = bus.routers.get_mut("1").ok_or("missing first router")?;
+    let mut config = engine.config().clone();
+    config.interfaces[0]
+        .ipv6_prefixes
+        .push("2001:db8::2/128".parse()?);
+    engine.handle_event(ospf_core::OspfEvent::ConfigUpdated {
+        config,
+        now_ms: bus.now_ms,
+    });
+    bus.step(100);
+    assert!(!learned(&bus));
+    bus.set_link_state("1", "lo", false);
+    bus.step(100);
+    assert!(learned(&bus));
+    bus.set_link_state("1", "lo", true);
+    bus.step(100);
+    assert!(!learned(&bus));
+    Ok(())
+}

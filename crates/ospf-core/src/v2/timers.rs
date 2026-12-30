@@ -142,6 +142,15 @@ impl V2Engine {
             );
         }
 
+        // Summaries and translated externals are originated by the SPF pass.
         outcome.topology_changed
+            || outcome.to_refresh.iter().any(|(_, key)| {
+                matches!(
+                    key.ls_type,
+                    ospf_wire::LS_TYPE_SUMMARY_NET
+                        | ospf_wire::LS_TYPE_SUMMARY_ASBR
+                        | ospf_wire::LS_TYPE_AS_EXTERNAL
+                )
+            })
     }
 }

@@ -57,10 +57,13 @@ pub(crate) struct V2Engine {
 }
 
 impl V2Engine {
-    pub(crate) fn new(config: &EngineConfig) -> Self {
+    pub(crate) fn new(config: &EngineConfig, now_ms: u64) -> Self {
         let mut ifaces = BTreeMap::new();
         for iface in &config.interfaces {
-            ifaces.insert(iface.name.clone(), InterfaceRuntime::from_config(iface, 0));
+            ifaces.insert(
+                iface.name.clone(),
+                InterfaceRuntime::from_config(iface, now_ms),
+            );
         }
         let mut vlinks = Vec::new();
         let mut neighbors = BTreeMap::new();
@@ -74,7 +77,14 @@ impl V2Engine {
             neighbors,
             lsdb: LsdbV2::default(),
         };
-        let _ = originate_base_lsas(config, &eng.ifaces, &eng.neighbors, &[], 0, &mut eng.lsdb);
+        let _ = originate_base_lsas(
+            config,
+            &eng.ifaces,
+            &eng.neighbors,
+            &[],
+            now_ms,
+            &mut eng.lsdb,
+        );
         eng
     }
 

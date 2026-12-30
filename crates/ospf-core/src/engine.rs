@@ -33,15 +33,21 @@ impl OspfEngine {
     /// Construct a new [`OspfEngine`] from an initial [`EngineConfig`].
     #[must_use]
     pub fn new(config: EngineConfig) -> Self {
+        Self::new_at(config, 0)
+    }
+
+    /// Construct a fresh engine at the current event time, e.g. on a daemon reload.
+    #[must_use]
+    pub fn new_at(config: EngineConfig, now_ms: u64) -> Self {
         let spf_delay = SpfDelay::new(config.spf_delay);
-        let v2 = V2Engine::new(&config);
+        let v2 = V2Engine::new(&config, now_ms);
         let v3 = V3Engine::new(&config);
         Self {
             config,
             v2,
             v3,
             next_hello_ms: BTreeMap::new(),
-            last_age_ms: 0,
+            last_age_ms: now_ms,
             spf_delay,
             installed_rib: Vec::new(),
             recovery: None,
@@ -193,10 +199,10 @@ impl OspfEngine {
         let changed_v3 = self.v3.expire_neighbors(&self.config, now_ms, actions);
 
         let mut aged_out = false;
-        if now_ms >= self.last_age_ms.saturating_add(1000) {
-            let elapsed_secs =
-                u16::try_from((now_ms - self.last_age_ms) / 1000).unwrap_or(u16::MAX);
-            self.last_age_ms = now_ms;
+        let elapsed_ms = now_ms.saturating_sub(self.last_age_ms);
+        if elapsed_ms >= 1000 {
+            let elapsed_secs = u16::try_from(elapsed_ms / 1000).unwrap_or(u16::MAX);
+            self.last_age_ms = now_ms - elapsed_ms % 1000;
             let aged_v2 = self
                 .v2
                 .age_lsdb(&self.config, elapsed_secs, now_ms, actions);

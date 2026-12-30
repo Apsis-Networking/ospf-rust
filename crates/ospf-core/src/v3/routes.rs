@@ -78,7 +78,7 @@ impl V3Engine {
         for (prefix, path) in external {
             intra.entry(prefix).or_insert(path);
         }
-        for iface in &config.interfaces {
+        for iface in config.interfaces.iter().filter(|i| i.up) {
             for p in &iface.ipv6_prefixes {
                 intra.remove(&IpNet::V6(p.trunc()));
             }

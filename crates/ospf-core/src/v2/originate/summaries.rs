@@ -39,12 +39,9 @@ pub fn originate_summary_lsas(
     lsdb: &mut LsdbV2,
 ) -> Vec<(Option<Ipv4Addr>, LsaV2)> {
     let areas = active_areas(config, has_active_vlinks);
-    if areas.len() <= 1 {
-        return Vec::new();
-    }
-
     let mut out = Vec::new();
-    for &target_area in &areas {
+    let mut desired_keys = BTreeSet::new();
+    for &target_area in areas.iter().filter(|_| areas.len() > 1) {
         let (is_stub, no_summary, stub_default_cost) = match config.area_type(target_area) {
             AreaType::Stub {
                 no_summary,
@@ -57,7 +54,6 @@ pub fn originate_summary_lsas(
         } else {
             OPT_E
         };
-        let mut desired_keys = BTreeSet::new();
 
         // RFC 2328 §12.4.3: Stub area ABR originates default Summary-LSA (0.0.0.0/0).
         if is_stub {
@@ -66,7 +62,7 @@ pub fn originate_summary_lsas(
                 link_state_id: Ipv4Addr::UNSPECIFIED,
                 advertising_router: config.router_id,
             };
-            desired_keys.insert(key);
+            desired_keys.insert((target_area, key));
             if let Some(lsa) = upsert_summary(
                 lsdb,
                 target_area,
@@ -92,7 +88,7 @@ pub fn originate_summary_lsas(
                     link_state_id: net,
                     advertising_router: config.router_id,
                 };
-                desired_keys.insert(key);
+                desired_keys.insert((target_area, key));
                 if let Some(lsa) =
                     upsert_summary(lsdb, target_area, key, opts, mask, metric, now_ms)
                 {
@@ -118,7 +114,7 @@ pub fn originate_summary_lsas(
                     link_state_id: asbr.asbr_id,
                     advertising_router: config.router_id,
                 };
-                desired_keys.insert(key);
+                desired_keys.insert((target_area, key));
                 if let Some(lsa) =
                     upsert_asbr_summary(lsdb, target_area, key, opts, asbr.metric, now_ms)
                 {
@@ -126,23 +122,18 @@ pub fn originate_summary_lsas(
                 }
             }
         }
+    }
 
-        // Flush any previously self-originated Type-3/Type-4 Summary-LSAs no longer needed.
-        let stale: Vec<LsaKeyV2> = lsdb
-            .areas
-            .get(&target_area)
-            .into_iter()
-            .flat_map(|db| db.keys())
-            .filter(|k| {
-                (k.ls_type == LS_TYPE_SUMMARY_NET || k.ls_type == LS_TYPE_SUMMARY_ASBR)
-                    && k.advertising_router == config.router_id
-                    && !desired_keys.contains(k)
-            })
-            .copied()
-            .collect();
-        for key in stale {
-            if let Some(aged) = lsdb.premature_age(Some(target_area), &key) {
-                out.push((Some(target_area), aged));
+    // Reconcile even when the last inter-area link has gone down.
+    for (&area, db) in &mut lsdb.areas {
+        for (&key, entry) in db {
+            if matches!(key.ls_type, LS_TYPE_SUMMARY_NET | LS_TYPE_SUMMARY_ASBR)
+                && key.advertising_router == config.router_id
+                && !desired_keys.contains(&(area, key))
+                && !entry.lsa.header.is_max_age()
+            {
+                entry.lsa.header.ls_age = ospf_wire::MAX_AGE;
+                out.push((Some(area), entry.lsa.clone()));
             }
         }
     }
@@ -165,7 +156,7 @@ fn upsert_summary(
     });
     if let Some(existing) = lsdb.get(area_id, &key)
         && existing.lsa.body == body
-        && !existing.lsa.header.is_max_age()
+        && existing.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
     {
         return None;
     }
@@ -194,7 +185,7 @@ fn upsert_asbr_summary(
     if let Some(existing) = lsdb.get(area_id, &key)
         && let LsaBodyV2::Summary(s) = &existing.lsa.body
         && s.metric == clamped
-        && !existing.lsa.header.is_max_age()
+        && existing.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
     {
         return None;
     }

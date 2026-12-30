@@ -48,7 +48,7 @@ impl Active {
             || engine.config().areas != cfg.areas
         {
             let removed = engine.withdraw_all_routes();
-            *engine = OspfEngine::new(cfg);
+            *engine = OspfEngine::new_at(cfg, ts_ms);
             vec![ospf_core::OspfAction::Fib(removed)]
         } else {
             engine.handle_event(OspfEvent::ConfigUpdated {

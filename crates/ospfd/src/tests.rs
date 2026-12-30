@@ -108,3 +108,34 @@ fn accepts_service_identity() {
     assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "1001:1001"]).is_ok());
     assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "0:0"]).is_err());
 }
+
+#[tokio::test]
+async fn reload_after_an_hour_starts_a_fresh_database() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("router.yaml");
+    std::fs::write(
+        &path,
+        "router_id: 2.2.2.2\ninterfaces: [{name: lo, passive: true}]",
+    )?;
+    let file =
+        OspfConfig::from_yaml_str("router_id: 1.1.1.1\ninterfaces: [{name: lo, passive: true}]")?;
+    let (handle, _events) = ospf_net::monitor::watch_interfaces()?;
+    let cfg = build_engine_config(&file, &discover_interfaces(&handle).await?);
+    let mut sockets = Sockets::bind(&cfg, &file)?;
+    let mut active = reconfigure::Active { file, handle };
+    let mut engine = OspfEngine::new(cfg);
+    let fib = ospf_net::FakeFibBackend::new();
+    let now_ms = 3_600_000;
+    active
+        .refresh(Some(&path), &mut engine, &mut sockets, &fib, now_ms)
+        .await?;
+    engine.handle_event(OspfEvent::Tick { now_ms });
+    let snap = engine.snapshot(now_ms);
+    assert_eq!(snap.router_id, Ipv4Addr::new(2, 2, 2, 2));
+    assert!(
+        snap.lsdb
+            .iter()
+            .any(|l| l.ls_type == 1 && l.advertising_router == snap.router_id && l.age == 0)
+    );
+    Ok(())
+}
