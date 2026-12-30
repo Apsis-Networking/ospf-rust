@@ -472,6 +472,12 @@ impl V2Engine {
         iface: &InterfaceConfig,
         actions: &mut Vec<OspfAction>,
     ) {
+        if iface.name.starts_with(VLINK_IFACE_PREFIX) {
+            if let Some(vl) = self.vlinks.iter_mut().find(|v| v.iface_name == iface.name) {
+                vl.emit_hello(config.router_id, &self.neighbors, actions);
+            }
+            return;
+        }
         let Some(ipv4) = iface.ipv4 else {
             return;
         };
@@ -975,9 +981,14 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
-        let mut to_send: Vec<(String, Ipv4Addr, OspfV2Packet)> = Vec::new();
+        let mut to_send: Vec<(InterfaceConfig, Ipv4Addr, OspfV2Packet)> = Vec::new();
         for ((iface_name, _), nbr) in &mut self.neighbors {
-            let Some(iface) = config.interfaces.iter().find(|i| &i.name == iface_name) else {
+            let iface = if let Some(phys) = config.interfaces.iter().find(|i| &i.name == iface_name)
+            {
+                phys.clone()
+            } else if let Some(vl) = self.vlinks.iter().find(|v| &v.iface_name == iface_name) {
+                vl.as_interface_config()
+            } else {
                 continue;
             };
             let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
@@ -990,7 +1001,7 @@ impl V2Engine {
             {
                 nbr.dbd_rxmt_at_ms = Some(now_ms.saturating_add(rxmt_ms));
                 to_send.push((
-                    iface_name.clone(),
+                    iface.clone(),
                     nbr.src_ip,
                     OspfV2Packet {
                         header: v2_header(config.router_id, iface.area),
@@ -1006,7 +1017,7 @@ impl V2Engine {
             {
                 nbr.lsr_rxmt_at_ms = Some(now_ms.saturating_add(rxmt_ms));
                 to_send.push((
-                    iface_name.clone(),
+                    iface.clone(),
                     nbr.src_ip,
                     OspfV2Packet {
                         header: v2_header(config.router_id, iface.area),
@@ -1024,7 +1035,7 @@ impl V2Engine {
             }
             if !rxmt_lsas.is_empty() {
                 to_send.push((
-                    iface_name.clone(),
+                    iface.clone(),
                     nbr.src_ip,
                     OspfV2Packet {
                         header: v2_header(config.router_id, iface.area),
@@ -1034,10 +1045,8 @@ impl V2Engine {
             }
         }
 
-        for (iface_name, dst, pkt) in to_send {
-            if let Some(iface) = config.interfaces.iter().find(|i| i.name == iface_name) {
-                self.send_packet(iface, dst, &pkt, actions);
-            }
+        for (iface, dst, pkt) in to_send {
+            self.send_packet(&iface, dst, &pkt, actions);
         }
     }
 

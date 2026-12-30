@@ -444,24 +444,11 @@ impl NeighborV2 {
             );
             self.collect_requested_headers(&dbd.lsa_headers, &lookup_existing);
             self.dd_seq = self.dd_seq.wrapping_add(1);
-            let more_local = !self.db_summary_list.is_empty();
-            if !more_local && !dbd.flags.more {
-                let done = self.apply_event(
-                    NeighborEvent::ExchangeDone,
-                    true,
-                    iface_mtu,
-                    iface_options,
-                    rxmt_interval_ms,
-                    now_ms,
-                    lsdb_headers,
-                );
-                eff.send_lsr = done.send_lsr;
-                eff.full_changed |= done.full_changed;
-            } else {
-                let pkt = self.next_dbd_packet(iface_mtu, iface_options);
-                self.dbd_rxmt_at_ms = Some(now_ms.saturating_add(rxmt_interval_ms));
-                eff.send_dbd = Some(pkt);
-            }
+            // RFC 2328 §10.6: Master must always send at least one Exchange DBD (with I=0)
+            // so the Slave learns Master's M-bit and can complete Exchange.
+            let pkt = self.next_dbd_packet(iface_mtu, iface_options);
+            self.dbd_rxmt_at_ms = Some(now_ms.saturating_add(rxmt_interval_ms));
+            eff.send_dbd = Some(pkt);
             return eff;
         }
 
