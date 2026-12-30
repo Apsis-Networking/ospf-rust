@@ -181,3 +181,19 @@ pub fn originate_base_lsas(
     super::external::sync_externals(config, now_ms, lsdb, &mut out, None);
     out
 }
+
+/// Allocate unique IDs within one scope and LSA type (RFC 2328 Appendix E).
+/// Visit prefixes in reverse network order so nested subnets get first choice.
+#[derive(Default)]
+pub(super) struct PrefixIds(BTreeSet<Ipv4Addr>);
+impl PrefixIds {
+    pub(super) fn allocate(&mut self, net: ipnet::Ipv4Net) -> Option<Ipv4Addr> {
+        if self.0.insert(net.network()) {
+            return Some(net.network());
+        }
+        (u32::from(net.network())..=u32::from(net.broadcast()))
+            .rev()
+            .map(Ipv4Addr::from)
+            .find(|id| self.0.insert(*id))
+    }
+}

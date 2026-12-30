@@ -605,3 +605,20 @@ fn v3_transmit_delay() -> Result {
     assert!(seen);
     Ok(())
 }
+
+#[test]
+fn same_base_prefixes() -> Result {
+    let mut a = cfg(1)?;
+    a.redistribute_connected = true;
+    a.connected_v4 = vec!["172.16.0.0/16".parse()?, "172.16.0.0/24".parse()?];
+    let bus = pair(a, cfg(2)?);
+    let r = bus.routers["b"].routes();
+    assert_eq!(
+        r.iter()
+            .filter(|e| e.prefix.to_string().starts_with("172.16."))
+            .count(),
+        2,
+        "{r:?}"
+    );
+    Ok(())
+}

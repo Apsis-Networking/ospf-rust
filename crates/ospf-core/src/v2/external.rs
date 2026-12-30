@@ -7,7 +7,7 @@ use ospf_wire::v2::{AsExternalLsaV2, LsaBodyV2, LsaKeyV2, LsaV2};
 use ospf_wire::{LS_INFINITY, LS_TYPE_AS_EXTERNAL, OPT_E};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
-type ExternalMap = BTreeMap<(Option<Ipv4Addr>, Ipv4Addr), (u8, AsExternalLsaV2)>;
+type ExternalMap = BTreeMap<(Option<Ipv4Addr>, ipnet::Ipv4Net), (u8, AsExternalLsaV2)>;
 fn local_externals(config: &EngineConfig, areas: &BTreeSet<Ipv4Addr>, normal: bool) -> ExternalMap {
     let mut desired = BTreeMap::new();
     if config.redistribute_connected {
@@ -20,7 +20,7 @@ fn local_externals(config: &EngineConfig, areas: &BTreeSet<Ipv4Addr>, normal: bo
                 external_route_tag: 0,
             };
             if normal {
-                desired.insert((None, net.network()), (OPT_E, ext.clone()));
+                desired.insert((None, net.trunc()), (OPT_E, ext.clone()));
             }
             for &area in areas {
                 if config.area_type(area) != AreaType::Nssa {
@@ -38,7 +38,7 @@ fn local_externals(config: &EngineConfig, areas: &BTreeSet<Ipv4Addr>, normal: bo
                     ospf_wire::OPT_NP
                 };
                 desired.insert(
-                    (Some(area), net.network()),
+                    (Some(area), net.trunc()),
                     (
                         options,
                         AsExternalLsaV2 {
@@ -66,6 +66,15 @@ pub(super) fn sync_externals(
     if normal && let Some((paths, election)) = spf {
         translate(config, lsdb, paths, election, &mut desired);
     }
+    let mut ids = BTreeMap::<_, super::originate::PrefixIds>::new();
+    let desired: BTreeMap<_, _> = desired
+        .into_iter()
+        .rev()
+        .filter_map(|((scope, net), value)| {
+            let id = ids.entry(scope).or_default().allocate(net)?;
+            Some(((scope, id), value))
+        })
+        .collect();
     let stale: Vec<_> = lsdb
         .areas
         .iter()
@@ -175,7 +184,7 @@ fn translate(
                 Some(std::net::IpAddr::V4(ip)) => ip,
                 _ => Ipv4Addr::UNSPECIFIED,
             };
-            desired.entry((None, net.network())).or_insert((
+            desired.entry((None, net.trunc())).or_insert((
                 OPT_E,
                 AsExternalLsaV2 {
                     network_mask: net.netmask(),
