@@ -109,13 +109,6 @@ pub(super) fn sync_externals(
             advertising_router: config.router_id,
         };
         let body = LsaBodyV2::AsExternal(external);
-        if lsdb.get(area, &key).is_some_and(|e| {
-            e.lsa.body == body
-                && e.lsa.header.options == opts
-                && e.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
-        }) {
-            continue;
-        }
         let mut lsa = LsaV2::new(
             0,
             opts,

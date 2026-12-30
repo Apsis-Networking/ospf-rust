@@ -91,7 +91,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
     bus.connect(("R3", "eth1"), ("R4", "eth0"));
     bus.connect(("R4", "eth1"), ("R1", "eth1"));
 
-    for _ in 0..30 {
+    for _ in 0..60 {
         bus.step(100);
     }
 
@@ -138,7 +138,7 @@ fn four_router_ring_ecmp_and_link_failure_reconvergence() {
         },
     ));
     bus.drain(q);
-    for _ in 0..5 {
+    for _ in 0..55 {
         bus.step(100);
     }
     let ext_prefix =

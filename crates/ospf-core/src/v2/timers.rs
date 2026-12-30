@@ -12,7 +12,7 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
-        let mut topology_changed = false;
+        let mut topology_changed = self.lsdb.origin_due(now_ms);
 
         for iface in &config.interfaces {
             if !iface.up || iface.passive {

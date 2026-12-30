@@ -14,6 +14,7 @@ pub struct LsdbEntry {
     pub lsa: LsaV2,
     /// Monotonic timestamp (ms) when this LSA instance was installed.
     pub installed_at_ms: u64,
+    locally_originated: bool,
 }
 
 /// Result of one 1-second LSDB aging & maintenance pass (RFC 2328 §14).
@@ -30,6 +31,10 @@ pub struct AgingOutcome {
 /// Area-scoped + AS-scoped OSPFv2 Link State Database (RFC 2328 §12).
 #[derive(Debug, Default)]
 pub struct LsdbV2 {
+    // Rebuild from current state instead of queuing stale copies of LSAs.
+    next_origin_ms: Option<u64>,
+    // Retain deadlines even if a withdrawal removes the LSDB entry.
+    earliest: BTreeMap<(Ipv4Addr, LsaKeyV2), u64>,
     /// Area-scoped LSAs (Types 1, 2, 3, 4) keyed by `area_id -> LsaKeyV2`.
     pub areas: BTreeMap<Ipv4Addr, BTreeMap<LsaKeyV2, LsdbEntry>>,
     /// AS-scoped LSAs (Type 5 AS-External).
@@ -39,16 +44,26 @@ pub struct LsdbV2 {
 impl LsdbV2 {
     /// Install or replace an LSA in the appropriate scope (AS-wide for Type 5, area-scoped otherwise).
     pub fn install(&mut self, area_id: Ipv4Addr, lsa: LsaV2, now_ms: u64) {
+        self.store(area_id, lsa, now_ms, false);
+    }
+
+    fn store(&mut self, area_id: Ipv4Addr, lsa: LsaV2, now_ms: u64, locally_originated: bool) {
         let key = lsa.header.key();
         let entry = LsdbEntry {
             lsa,
             installed_at_ms: now_ms,
+            locally_originated,
         };
         if key.ls_type == LS_TYPE_AS_EXTERNAL {
             self.as_external.insert(key, entry);
         } else {
             self.areas.entry(area_id).or_default().insert(key, entry);
         }
+    }
+
+    pub(super) fn origin_due(&mut self, now_ms: u64) -> bool {
+        self.earliest.retain(|_, due| *due > now_ms);
+        self.next_origin_ms.take_if(|due| *due <= now_ms).is_some()
     }
 
     /// Flush the last sequence before reusing the initial sequence (RFC 2328 §12.1.6).
@@ -62,7 +77,31 @@ impl LsdbV2 {
             }
             return self.premature_age(Some(area), &key);
         }
-        self.install(area, lsa.clone(), now_ms);
+        let scope = if key.ls_type == LS_TYPE_AS_EXTERNAL {
+            Ipv4Addr::UNSPECIFIED
+        } else {
+            area
+        };
+        if self.get(area, &key).is_some_and(|old| {
+            old.locally_originated
+                && old.lsa.header.options == lsa.header.options
+                && old.lsa.body == lsa.body
+                && old.lsa.header.ls_age < LS_REFRESH_TIME
+        }) {
+            return None;
+        }
+        if let Some(&due) = self.earliest.get(&(scope, key))
+            && now_ms < due
+        {
+            self.next_origin_ms = Some(
+                self.next_origin_ms
+                    .map_or(due, |scheduled| scheduled.min(due)),
+            );
+            return None;
+        }
+        let deadline = now_ms.saturating_add(u64::from(ospf_wire::MIN_LS_INTERVAL) * 1000);
+        self.earliest.insert((scope, key), deadline);
+        self.store(area, lsa.clone(), now_ms, true);
         Some(lsa)
     }
 

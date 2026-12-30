@@ -158,12 +158,6 @@ fn upsert_summary(
         network_mask: mask,
         metric: metric.min(LS_INFINITY),
     });
-    if let Some(existing) = lsdb.get(area_id, &key)
-        && existing.lsa.body == body
-        && existing.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
-    {
-        return None;
-    }
     let seq = next_seq_for(lsdb, area_id, &key);
     let lsa = LsaV2::new(
         0,
@@ -185,13 +179,6 @@ fn upsert_asbr_summary(
     now_ms: u64,
 ) -> Option<LsaV2> {
     let clamped = metric.min(LS_INFINITY);
-    if let Some(existing) = lsdb.get(area_id, &key)
-        && let LsaBodyV2::Summary(s) = &existing.lsa.body
-        && s.metric == clamped
-        && existing.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
-    {
-        return None;
-    }
     let seq = next_seq_for(lsdb, area_id, &key);
     let lsa = LsaV2::new_asbr_summary(
         0,

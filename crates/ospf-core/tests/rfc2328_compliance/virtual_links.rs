@@ -148,7 +148,7 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
     bus.attach("l34", "R3", "eth1");
     bus.attach("l34", "R4", "eth0");
 
-    for _ in 0..100 {
+    for _ in 0..160 {
         bus.step(100);
     }
 

@@ -109,8 +109,8 @@ fn three_router_dual_stack_chain_converges_and_installs_routes() {
     bus.connect(("R1", "eth0"), ("R2", "eth0"));
     bus.connect(("R2", "eth1"), ("R3", "eth0"));
 
-    // Run 3 seconds of simulated time in 100ms ticks.
-    for _ in 0..30 {
+    // Run 6 seconds of simulated time in 100ms ticks.
+    for _ in 0..60 {
         bus.step(100);
     }
 

@@ -227,7 +227,7 @@ fn restart_border(bus: &mut MultiNetBus, peer_count: usize) {
         assert!(next.resume(state, bus.now_ms + 20000).is_ok());
         assert_eq!(next.interface_dr_bdr_v2("eth0"), before);
         *engine = next;
-        for _ in 0..100 {
+        for _ in 0..180 {
             bus.step(100);
         }
         assert!(!bus.routers["R2"].recovering());

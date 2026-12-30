@@ -210,7 +210,8 @@ impl V2Engine {
         }
 
         // RFC 2328 §13.4: Re-originate with higher seq or prematurely age self-originated conflicts.
-        if !outcome.self_conflicts.is_empty() {
+        let conflicted = !outcome.self_conflicts.is_empty();
+        if conflicted {
             for (scope, conflict_lsa) in outcome.self_conflicts {
                 let area = scope.unwrap_or(Ipv4Addr::UNSPECIFIED);
                 self.lsdb.install(area, conflict_lsa, now_ms);
@@ -243,7 +244,7 @@ impl V2Engine {
             self.originate_and_flood(config, now_ms, actions);
             return true;
         }
-        outcome.lsdb_changed
+        outcome.lsdb_changed || conflicted
     }
 
     pub(super) fn handle_lsack(

@@ -480,13 +480,14 @@ fn v2_replies_to_older_lsa_with_newer_copy() -> Result {
                 src: "10.0.0.1".parse()?,
                 ttl: Some(1),
                 bytes,
-                now_ms: now_ms + 3000,
+                now_ms: now_ms + 7000,
             });
         }
     }
+    advance(&mut bus, 5);
     a.interfaces[0].cost = 12;
     reload(&mut bus, "a", a);
-    advance(&mut bus, 3);
+    advance(&mut bus, 2);
     let b = bus.routers.get_mut("b").ok_or("b")?;
     let actions = b.handle_event(older.ok_or("no update")?);
     assert!(
@@ -751,5 +752,37 @@ fn refresh_at_sequence_limit() -> Result {
             .iter()
             .any(|(_, l)| l.header.ls_sequence_number == ospf_wire::INITIAL_SEQUENCE_NUMBER)
     );
+    Ok(())
+}
+
+#[test]
+fn v2_origination_spacing() -> Result {
+    let mut a = cfg(1)?;
+    let mut e = OspfEngine::new(a.clone());
+    let seq = |e: &OspfEngine| {
+        e.snapshot(0)
+            .lsdb
+            .into_iter()
+            .find(|l| l.family == "ipv4" && l.ls_type == 1)
+            .map(|l| l.sequence_number)
+    };
+    let initial = seq(&e).ok_or("no router LSA")?;
+    a.interfaces[0].cost = 11;
+    e.handle_event(OspfEvent::ConfigUpdated {
+        config: a,
+        now_ms: 100,
+    });
+    assert_eq!(seq(&e), Some(initial));
+    let mut latest = e.config().clone();
+    latest.interfaces[0].cost = 12;
+    e.handle_event(OspfEvent::ConfigUpdated {
+        config: latest,
+        now_ms: 4999,
+    });
+    assert_eq!(seq(&e), Some(initial));
+    e.handle_event(OspfEvent::Tick { now_ms: 5000 });
+    assert_eq!(seq(&e), Some(initial + 1));
+    e.handle_event(OspfEvent::Tick { now_ms: 10000 });
+    assert_eq!(seq(&e), Some(initial + 1));
     Ok(())
 }

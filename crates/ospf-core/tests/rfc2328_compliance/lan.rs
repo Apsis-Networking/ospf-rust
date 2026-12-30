@@ -23,8 +23,8 @@ fn broadcast_lan_dr_bdr_election_and_network_lsa_convergence() {
         bus.attach("lan0", name, "eth0");
     }
 
-    // WaitTimer = dead_interval = 3s, plus DBD/SPF convergence -> run 7s
-    for _ in 0..70 {
+    // Allow the DR election and two successive Network-LSA originations.
+    for _ in 0..120 {
         bus.step(100);
     }
 
