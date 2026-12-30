@@ -12,6 +12,7 @@ use crate::types::{AreaType, EngineConfig, InterfaceState, NeighborState, Networ
 use crate::v2::interface::InterfaceRuntime;
 use crate::v2::lsdb::LsdbV2;
 use crate::v2::neighbor::NeighborV2;
+use crate::v2::virtual_link::VirtualLinkRuntime;
 
 /// Outcome of processing an incoming LSU packet (RFC 2328 §13).
 #[derive(Debug, Default)]
@@ -123,7 +124,7 @@ pub fn process_received_lsas(
 
 /// Flood LSAs respecting area/AS scope, stub-area filtering, `InfTransDelay`, and
 /// per-neighbor `ls_rxmt_list` tracking (RFC 2328 §13.3).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn flood_scoped(
     config: &EngineConfig,
     scope_area: Option<Ipv4Addr>,
@@ -131,6 +132,7 @@ pub fn flood_scoped(
     exclude: Option<(&str, Ipv4Addr)>,
     now_ms: u64,
     ifaces: &mut BTreeMap<String, InterfaceRuntime>,
+    vlinks: &mut [VirtualLinkRuntime],
     neighbors: &mut BTreeMap<(String, Ipv4Addr), NeighborV2>,
     actions: &mut Vec<OspfAction>,
 ) {
@@ -138,7 +140,7 @@ pub fn flood_scoped(
         return;
     }
 
-    // Group eligible neighbors by outgoing interface.
+    // Group eligible neighbors by outgoing interface (physical or virtual).
     let mut per_iface: BTreeMap<String, Vec<Ipv4Addr>> = BTreeMap::new();
     for ((iface_name, rid), nbr) in neighbors.iter() {
         if nbr.state < NeighborState::Exchange {
@@ -147,82 +149,117 @@ pub fn flood_scoped(
         if exclude.is_some_and(|(ex_if, ex_rid)| ex_if == iface_name && ex_rid == *rid) {
             continue;
         }
-        let Some(iface) = config.interfaces.iter().find(|i| &i.name == iface_name) else {
+        let area_id = if let Some(iface) = config.interfaces.iter().find(|i| &i.name == iface_name)
+        {
+            iface.area
+        } else if vlinks.iter().any(|vl| &vl.iface_name == iface_name) {
+            Ipv4Addr::UNSPECIFIED
+        } else {
             continue;
         };
-        // Scope check: area-scoped LSAs only flood inside their area; AS-External skips stub areas.
         match scope_area {
-            Some(aid) if iface.area != aid => continue,
-            None if is_stub_area(config, iface.area) => continue,
+            Some(aid) if area_id != aid => continue,
+            None if is_stub_area(config, area_id) => continue,
             _ => {}
         }
         per_iface.entry(iface_name.clone()).or_default().push(*rid);
     }
 
     for (iface_name, rids) in per_iface {
-        let Some(iface) = config.interfaces.iter().find(|i| i.name == iface_name) else {
-            continue;
-        };
-        let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
-        // RFC 2328 §13.3: Increment LSA age by InfTransDelay (capped at MaxAge) before sending.
-        let aged_lsas: Vec<LsaV2> = lsas
-            .iter()
-            .map(|l| {
-                let mut cloned = l.clone();
-                cloned.header.ls_age = cloned
-                    .header
-                    .ls_age
-                    .saturating_add(iface.transmit_delay)
-                    .min(MAX_AGE);
-                cloned
-            })
-            .collect();
+        if let Some(iface) = config.interfaces.iter().find(|i| i.name == iface_name) {
+            let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
+            let aged_lsas = age_for_transmit(lsas, iface.transmit_delay);
 
-        // Add each LSA to every targeted neighbor's retransmission list.
-        let mut dsts = Vec::new();
-        for rid in rids {
-            if let Some(nbr) = neighbors.get_mut(&(iface_name.clone(), rid)) {
-                for lsa in &aged_lsas {
-                    nbr.ls_rxmt_list.insert(
-                        lsa.header.key(),
-                        (lsa.clone(), now_ms.saturating_add(rxmt_ms)),
-                    );
+            let mut dsts = Vec::new();
+            for rid in rids {
+                if let Some(nbr) = neighbors.get_mut(&(iface_name.clone(), rid)) {
+                    for lsa in &aged_lsas {
+                        nbr.ls_rxmt_list.insert(
+                            lsa.header.key(),
+                            (lsa.clone(), now_ms.saturating_add(rxmt_ms)),
+                        );
+                    }
+                    dsts.push(nbr.src_ip);
                 }
-                dsts.push(nbr.src_ip);
             }
-        }
 
-        let rt = ifaces.entry(iface_name.clone()).or_default();
-        let rt_state = rt.state;
-        let pkt = OspfV2Packet {
-            header: OspfV2Header {
-                router_id: config.router_id,
-                area_id: iface.area,
-                au_type: 0,
-                authentication: [0; 8],
-            },
-            body: OspfV2Body::Lsu(aged_lsas),
-        };
-        let wire_auth = iface.auth.to_wire();
+            let rt = ifaces.entry(iface_name.clone()).or_default();
+            let rt_state = rt.state;
+            let pkt = OspfV2Packet {
+                header: OspfV2Header {
+                    router_id: config.router_id,
+                    area_id: iface.area,
+                    au_type: 0,
+                    authentication: [0; 8],
+                },
+                body: OspfV2Body::Lsu(aged_lsas),
+            };
+            let wire_auth = iface.auth.to_wire();
 
-        if iface.network_type == NetworkType::Broadcast && rt_state == InterfaceState::DrOther {
-            let seq = rt.next_crypto_seq();
-            actions.push(OspfAction::SendV2 {
-                iface: iface_name,
-                dst: ALL_DR_ROUTERS_V4,
-                bytes: encode_authenticated(&pkt, &wire_auth, seq),
-            });
-        } else {
-            for dst in dsts {
+            if iface.network_type == NetworkType::Broadcast && rt_state == InterfaceState::DrOther {
                 let seq = rt.next_crypto_seq();
                 actions.push(OspfAction::SendV2 {
-                    iface: iface_name.clone(),
-                    dst,
+                    iface: iface_name,
+                    dst: ALL_DR_ROUTERS_V4,
                     bytes: encode_authenticated(&pkt, &wire_auth, seq),
                 });
+            } else {
+                for dst in dsts {
+                    let seq = rt.next_crypto_seq();
+                    actions.push(OspfAction::SendV2 {
+                        iface: iface_name.clone(),
+                        dst,
+                        bytes: encode_authenticated(&pkt, &wire_auth, seq),
+                    });
+                }
             }
+        } else if let Some(vl) = vlinks.iter_mut().find(|vl| vl.iface_name == iface_name)
+            && let (Some(phys_iface), Some(dst)) = (vl.local_iface.clone(), vl.peer_ip)
+        {
+            let rxmt_ms = u64::from(vl.config.retransmit_interval).max(1) * 1000;
+            let aged_lsas = age_for_transmit(lsas, vl.config.transmit_delay);
+            for rid in rids {
+                if let Some(nbr) = neighbors.get_mut(&(iface_name.clone(), rid)) {
+                    for lsa in &aged_lsas {
+                        nbr.ls_rxmt_list.insert(
+                            lsa.header.key(),
+                            (lsa.clone(), now_ms.saturating_add(rxmt_ms)),
+                        );
+                    }
+                }
+            }
+            let pkt = OspfV2Packet {
+                header: OspfV2Header {
+                    router_id: config.router_id,
+                    area_id: Ipv4Addr::UNSPECIFIED,
+                    au_type: 0,
+                    authentication: [0; 8],
+                },
+                body: OspfV2Body::Lsu(aged_lsas),
+            };
+            let seq = vl.crypto_seq;
+            vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
+            actions.push(OspfAction::SendV2 {
+                iface: phys_iface,
+                dst,
+                bytes: encode_authenticated(&pkt, &vl.config.auth.to_wire(), seq),
+            });
         }
     }
+}
+
+fn age_for_transmit(lsas: &[LsaV2], transmit_delay: u16) -> Vec<LsaV2> {
+    lsas.iter()
+        .map(|l| {
+            let mut cloned = l.clone();
+            cloned.header.ls_age = cloned
+                .header
+                .ls_age
+                .saturating_add(transmit_delay)
+                .min(MAX_AGE);
+            cloned
+        })
+        .collect()
 }
 
 /// True if `area_id` is configured as a stub area.

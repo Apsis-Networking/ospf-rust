@@ -193,7 +193,7 @@ impl OspfEngine {
         }
 
         if self.spf_delay.poll(now_ms) {
-            self.run_spf(actions);
+            self.run_spf(now_ms, actions);
         }
     }
 
@@ -254,8 +254,8 @@ impl OspfEngine {
         self.spf_delay.trigger(now_ms);
     }
 
-    fn run_spf(&mut self, actions: &mut Vec<OspfAction>) {
-        let mut new_rib = self.v2.compute_spf(&self.config);
+    fn run_spf(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {
+        let mut new_rib = self.v2.compute_spf(&self.config, now_ms, actions);
         if self.config.ipv6_enabled {
             new_rib.extend(self.v3.compute_spf(&self.config));
         }

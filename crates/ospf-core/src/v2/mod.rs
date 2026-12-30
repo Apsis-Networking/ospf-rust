@@ -6,6 +6,7 @@ pub mod lsdb;
 pub mod neighbor;
 pub mod originate;
 pub mod spf;
+pub mod virtual_link;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +30,16 @@ use crate::v2::interface::{
 };
 use crate::v2::lsdb::LsdbV2;
 use crate::v2::neighbor::{NeighborEvent, NeighborV2};
-use crate::v2::originate::originate_base_lsas;
+use crate::v2::originate::{originate_base_lsas, originate_summary_lsas};
+use crate::v2::virtual_link::{
+    VLINK_IFACE_PREFIX, VirtualLinkRuntime, collect_active_vlinks, sync_virtual_links,
+};
 
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
 pub(crate) struct V2Engine {
     pub(crate) ifaces: BTreeMap<String, InterfaceRuntime>,
+    pub(crate) vlinks: Vec<VirtualLinkRuntime>,
     pub(crate) neighbors: BTreeMap<(String, Ipv4Addr), NeighborV2>,
     pub(crate) lsdb: LsdbV2,
 }
@@ -45,9 +50,13 @@ impl V2Engine {
         for iface in &config.interfaces {
             ifaces.insert(iface.name.clone(), InterfaceRuntime::from_config(iface, 0));
         }
+        let mut vlinks = Vec::new();
+        let mut neighbors = BTreeMap::new();
+        sync_virtual_links(config, &mut vlinks, &mut neighbors);
         let mut eng = Self {
             ifaces,
-            neighbors: BTreeMap::new(),
+            vlinks,
+            neighbors,
             lsdb: LsdbV2::default(),
         };
         let _ = originate_base_lsas(config, &eng.ifaces, &eng.neighbors, &[], 0, &mut eng.lsdb);
@@ -132,6 +141,15 @@ impl V2Engine {
             }
         }
 
+        // Send periodic Hellos on active virtual links (RFC 2328 §15).
+        for vl in &mut self.vlinks {
+            if vl.state == InterfaceState::PointToPoint && now_ms >= vl.next_hello_ms {
+                vl.emit_hello(config.router_id, &self.neighbors, actions);
+                let interval_ms = u64::from(vl.config.hello_interval).max(1) * 1000;
+                vl.next_hello_ms = now_ms.saturating_add(interval_ms);
+            }
+        }
+
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
@@ -205,6 +223,7 @@ impl V2Engine {
                 None,
                 now_ms,
                 &mut self.ifaces,
+                &mut self.vlinks,
                 &mut self.neighbors,
                 actions,
             );
@@ -234,8 +253,10 @@ impl V2Engine {
             .filter(|i| i.up && !i.passive)
             .map(|i| i.name.clone())
             .collect();
-        self.neighbors
-            .retain(|(iface, _), _| valid_ifaces.contains(iface));
+        self.neighbors.retain(|(iface, _), _| {
+            valid_ifaces.contains(iface) || iface.starts_with(VLINK_IFACE_PREFIX)
+        });
+        sync_virtual_links(config, &mut self.vlinks, &mut self.neighbors);
         self.ifaces
             .retain(|name, _| config.interfaces.iter().any(|i| &i.name == name));
         for iface in &config.interfaces {
@@ -266,6 +287,22 @@ impl V2Engine {
         if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
             return false;
         }
+        // Check if this packet belongs to a configured virtual link (Area 0.0.0.0 arriving on transit area).
+        if let Some(vl_idx) = self.match_virtual_link(iface.area, bytes) {
+            let vl_iface = self.vlinks[vl_idx].as_interface_config();
+            let vl_auth = self.vlinks[vl_idx].config.auth.to_wire();
+            let Ok((pkt, crypto_seq)) = decode_authenticated(bytes, &vl_auth) else {
+                return false;
+            };
+            let peer_rid = pkt.header.router_id;
+            if peer_rid == config.router_id || !pkt.header.area_id.is_unspecified() {
+                return false;
+            }
+            return self.dispatch_packet(
+                config, &vl_iface, peer_rid, src, pkt, crypto_seq, now_ms, actions,
+            );
+        }
+
         let wire_auth = iface.auth.to_wire();
         let Ok((pkt, crypto_seq)) = decode_authenticated(bytes, &wire_auth) else {
             return false;
@@ -274,7 +311,39 @@ impl V2Engine {
         if peer_rid == config.router_id || pkt.header.area_id != iface.area {
             return false;
         }
+        self.dispatch_packet(
+            config, iface, peer_rid, src, pkt, crypto_seq, now_ms, actions,
+        )
+    }
 
+    fn match_virtual_link(&self, rx_area: Ipv4Addr, bytes: &[u8]) -> Option<usize> {
+        if bytes.len() < 12 || rx_area.is_unspecified() {
+            return None;
+        }
+        let pkt_rid = Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
+        let pkt_area = Ipv4Addr::new(bytes[8], bytes[9], bytes[10], bytes[11]);
+        if !pkt_area.is_unspecified() {
+            return None;
+        }
+        self.vlinks.iter().position(|vl| {
+            vl.state == InterfaceState::PointToPoint
+                && vl.config.transit_area == rx_area
+                && vl.config.neighbor_router_id == pkt_rid
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_packet(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        peer_rid: Ipv4Addr,
+        src: Ipv4Addr,
+        pkt: OspfV2Packet,
+        crypto_seq: Option<u32>,
+        now_ms: u64,
+        actions: &mut Vec<OspfAction>,
+    ) -> bool {
         let nbr_key = (iface.name.clone(), peer_rid);
         if let Some(seq) = crypto_seq
             && let Some(nbr) = self.neighbors.get(&nbr_key)
@@ -310,7 +379,12 @@ impl V2Engine {
         }
     }
 
-    pub(crate) fn compute_spf(&self, config: &EngineConfig) -> Vec<RouteEntry> {
+    pub(crate) fn compute_spf(
+        &mut self,
+        config: &EngineConfig,
+        now_ms: u64,
+        actions: &mut Vec<OspfAction>,
+    ) -> Vec<RouteEntry> {
         let mut peer_ips: BTreeMap<(String, Ipv4Addr), Ipv4Addr> = self
             .neighbors
             .iter()
@@ -322,12 +396,43 @@ impl V2Engine {
                 peer_ips.insert((if_name.clone(), rt.dr), rt.dr);
             }
         }
-        // Single-area fallback until Step 6 lands full multi-area SPF.
-        let mut combined = self.lsdb.area_lsas_cloned(config.area);
-        for ext in self.lsdb.external_lsas_cloned() {
-            combined.insert(ext.header.key(), ext);
+        for vl in &self.vlinks {
+            if let (Some(local_if), Some(peer_ip)) = (&vl.local_iface, vl.peer_ip) {
+                peer_ips.insert((local_if.clone(), vl.config.neighbor_router_id), peer_ip);
+            }
         }
-        spf::compute_spf_v2(config.router_id, &combined, &config.interfaces, &peer_ips)
+
+        let (active_vlinks, transit_areas) = collect_active_vlinks(&self.vlinks, &self.neighbors);
+        let spf_out = spf::compute_full_spf_v2(config, &self.lsdb, &peer_ips, &transit_areas);
+
+        // Update virtual links from transit-area SPF reachability (RFC 2328 §15).
+        let mut vlink_changed = false;
+        for vl in &mut self.vlinks {
+            if vl.update_from_spf(&spf_out.vlink_endpoints, now_ms) {
+                vlink_changed = true;
+                if vl.state == InterfaceState::Down {
+                    self.neighbors.retain(|(name, _), _| name != &vl.iface_name);
+                }
+            }
+        }
+        if vlink_changed {
+            self.originate_and_flood(config, now_ms, actions);
+        }
+
+        // Originate ABR Type-3 & Type-4 Summary-LSAs (RFC 2328 §12.4.3).
+        let summaries = originate_summary_lsas(
+            config,
+            &spf_out.summary_candidates,
+            &spf_out.asbr_candidates,
+            !active_vlinks.is_empty(),
+            now_ms,
+            &mut self.lsdb,
+        );
+        if !summaries.is_empty() {
+            self.flood_pairs(config, summaries, now_ms, actions);
+        }
+
+        spf_out.routes
     }
 
     pub(crate) fn emit_hello(
@@ -762,6 +867,7 @@ impl V2Engine {
                 Some((&iface.name, peer_rid)),
                 now_ms,
                 &mut self.ifaces,
+                &mut self.vlinks,
                 &mut self.neighbors,
                 actions,
             );
@@ -902,11 +1008,12 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
+        let (active_vlinks, _) = collect_active_vlinks(&self.vlinks, &self.neighbors);
         let generated = originate_base_lsas(
             config,
             &self.ifaces,
             &self.neighbors,
-            &[],
+            &active_vlinks,
             now_ms,
             &mut self.lsdb,
         );
@@ -937,6 +1044,7 @@ impl V2Engine {
                 None,
                 now_ms,
                 &mut self.ifaces,
+                &mut self.vlinks,
                 &mut self.neighbors,
                 actions,
             );
@@ -950,6 +1058,21 @@ impl V2Engine {
         pkt: &OspfV2Packet,
         actions: &mut Vec<OspfAction>,
     ) {
+        if iface.name.starts_with(VLINK_IFACE_PREFIX) {
+            if let Some(vl) = self.vlinks.iter_mut().find(|v| v.iface_name == iface.name)
+                && let Some(phys) = vl.local_iface.clone()
+            {
+                let seq = vl.crypto_seq;
+                vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
+                let bytes = encode_authenticated(pkt, &vl.config.auth.to_wire(), seq);
+                actions.push(OspfAction::SendV2 {
+                    iface: phys,
+                    dst,
+                    bytes,
+                });
+            }
+            return;
+        }
         let rt = self.ifaces.entry(iface.name.clone()).or_default();
         let seq = rt.next_crypto_seq();
         let bytes = encode_authenticated(pkt, &iface.auth.to_wire(), seq);
