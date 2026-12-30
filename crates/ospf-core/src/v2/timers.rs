@@ -53,6 +53,13 @@ impl V2Engine {
             }
         }
 
+        for peer in self.neighbors.values_mut() {
+            if peer.helper.release(now_ms, config.restart_helper_secs != 0)
+                && peer.state != NeighborState::Full
+            {
+                topology_changed = true;
+            }
+        }
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()

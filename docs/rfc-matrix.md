@@ -53,4 +53,4 @@ is present in the daemon.
 
 ## Scope of partial implementations
 
-- RFC 3623 and RFC 5187 support bounded helper mode and planned process restart with forwarding preservation, database resynchronization, MaxAge flush and timeout cleanup. A planned shutdown requires acknowledgments from every Full neighbor and retries missing acknowledgments. Unplanned crash recovery is outside the supported restart mode.
+- RFC 3623 and RFC 5187 support bounded helper mode and planned process restart with forwarding preservation, database resynchronization, MaxAge flush and timeout cleanup. Helpers withdraw stale reachability when database exchange stalls after a one-way Hello. A planned shutdown requires acknowledgments from every Full neighbor and retries missing acknowledgments. Unplanned crash recovery is outside the supported restart mode.

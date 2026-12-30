@@ -96,64 +96,77 @@ fn grace_requests_require_all_acknowledgments() -> Result<(), Box<dyn std::error
     let retries = old.retry_grace(&plan, 1);
     assert_eq!(retries.len(), 2);
     for action in retries {
-        let peer = bus.routers.get_mut("2").ok_or("missing peer")?;
-        let event = match action {
-            OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
-                iface,
-                src: "192.0.2.1".parse()?,
-                dst,
-                bytes,
-                ttl: Some(1),
-                now_ms: bus.now_ms,
-            },
-            OspfAction::SendV3 {
-                iface,
-                src,
-                dst,
-                bytes,
-            } => OspfEvent::PacketV3 {
-                iface,
-                src,
-                dst,
-                bytes,
-                now_ms: bus.now_ms,
-            },
-            _ => return Err("unexpected action".into()),
-        };
-        let replies = peer.handle_event(event);
-        for reply in replies {
-            let event = match reply {
-                OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
-                    iface,
-                    src: "192.0.2.2".parse()?,
-                    dst,
-                    bytes,
-                    ttl: Some(1),
-                    now_ms: bus.now_ms,
-                },
-                OspfAction::SendV3 {
-                    iface,
-                    src,
-                    dst,
-                    bytes,
-                } => OspfEvent::PacketV3 {
-                    iface,
-                    src,
-                    dst,
-                    bytes,
-                    now_ms: bus.now_ms,
-                },
-                _ => continue,
-            };
-            bus.routers
-                .get_mut("1")
-                .ok_or("missing engine")?
-                .handle_event(event);
+        for reply in deliver(&mut bus, action, "2")? {
+            deliver(&mut bus, reply, "1")?;
         }
     }
     let old = bus.routers.get_mut("1").ok_or("missing engine")?;
     assert!(old.restart_acknowledged(&mut plan));
     assert!(old.retry_grace(&plan, 2).is_empty());
     assert_eq!(old.retry_grace(&plan, ospf_wire::MAX_AGE).len(), 2);
+    Ok(())
+}
+
+fn deliver(
+    bus: &mut VirtualBus,
+    action: OspfAction,
+    target: &str,
+) -> Result<Vec<OspfAction>, Box<dyn std::error::Error>> {
+    let peer = bus.routers.get_mut(target).ok_or("missing engine")?;
+    let event = match action {
+        OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
+            iface,
+            src: if target == "2" {
+                "192.0.2.1"
+            } else {
+                "192.0.2.2"
+            }
+            .parse()?,
+            dst,
+            bytes,
+            ttl: Some(1),
+            now_ms: bus.now_ms,
+        },
+        OspfAction::SendV3 {
+            iface,
+            src,
+            dst,
+            bytes,
+        } => OspfEvent::PacketV3 {
+            iface,
+            src,
+            dst,
+            bytes,
+            now_ms: bus.now_ms,
+        },
+        _ => return Ok(Vec::new()),
+    };
+    Ok(peer.handle_event(event))
+}
+
+#[test]
+fn helper_withdraws_when_restart_stalls_after_one_way_hello()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = pair()?;
+    let old = bus.routers.get_mut("1").ok_or("missing engine")?;
+    let mut fresh = OspfEngine::new(old.config().clone());
+    let (_, requests) = old.prepare_restart(10).ok_or("missing state")?;
+    for request in requests {
+        deliver(&mut bus, request, "2")?;
+    }
+    for hello in fresh.handle_event(OspfEvent::Tick { now_ms: bus.now_ms }) {
+        deliver(&mut bus, hello, "2")?;
+    }
+    let peer = bus.routers.get_mut("2").ok_or("missing peer")?;
+    peer.handle_event(OspfEvent::Tick {
+        now_ms: bus.now_ms + 5000,
+    });
+    assert!(!peer.routes().is_empty());
+    for elapsed in [10000, 11000, 12000] {
+        peer.handle_event(OspfEvent::Tick {
+            now_ms: bus.now_ms + elapsed,
+        });
+    }
+    assert!(peer.routes().is_empty(), "{:?}", peer.routes());
     Ok(())
 }

@@ -3,6 +3,7 @@
 pub(crate) struct Helper {
     last: Option<i32>,
     deadline: u64,
+    preserving: bool,
 }
 
 impl Helper {
@@ -13,9 +14,19 @@ impl Helper {
         if remaining == 0 {
             self.cancel();
         } else if self.last != Some(seq) {
+            self.preserving = true;
             self.deadline = now.saturating_add(u64::from(remaining.min(120)) * 1000);
         }
         self.last = Some(seq);
+    }
+    // A one-way Hello can move a restarting peer to Init without removing
+    // its old topology. Reconcile that topology once when assistance ends.
+    pub(crate) fn release(&mut self, now: u64, enabled: bool) -> bool {
+        if enabled && self.active(now) {
+            return false;
+        }
+        self.cancel();
+        std::mem::take(&mut self.preserving)
     }
     pub(crate) fn cancel(&mut self) {
         self.deadline = 0;

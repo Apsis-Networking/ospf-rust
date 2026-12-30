@@ -148,6 +148,14 @@ impl V3Engine {
         actions: &mut Vec<OspfAction>,
     ) -> bool {
         self.retry(config, now_ms, actions);
+        let mut changed = false;
+        for peer in self.neighbors.values_mut() {
+            if peer.helper.release(now_ms, config.restart_helper_secs != 0)
+                && peer.state != NeighborState::Full
+            {
+                changed = true;
+            }
+        }
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
@@ -157,7 +165,6 @@ impl V3Engine {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        let mut changed = false;
         for key in expired {
             if let Some(n) = self.neighbors.remove(&key)
                 && n.state == NeighborState::Full
