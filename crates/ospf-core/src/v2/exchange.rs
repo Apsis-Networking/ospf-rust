@@ -237,6 +237,11 @@ impl V2Engine {
         };
         for hdr in headers {
             let lsa_key = hdr.key();
+            if self.grace_acks.get(&key).is_some_and(|sent| {
+                sent.key() == lsa_key && sent.cmp_freshness(hdr) == Ordering::Equal
+            }) {
+                self.grace_acks.remove(&key);
+            }
             if let Some((pending, _)) = nbr.ls_rxmt_list.get(&lsa_key)
                 && pending.header.cmp_freshness(hdr) == Ordering::Equal
             {

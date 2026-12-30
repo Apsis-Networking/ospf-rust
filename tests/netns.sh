@@ -2,8 +2,8 @@
 # Run after cargo build --bins. Each router has its own disposable network stack.
 set -euo pipefail
 case "${1-}" in
-    esp|at|clear-peer|restart) ;;
-    *) echo "usage: $0 esp|at|clear-peer|restart" >&2; exit 2 ;;
+    esp|at|clear-peer|restart|no-helper) ;;
+    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper" >&2; exit 2 ;;
 esac
 exec unshare --user --map-root-user --net bash -seu -o pipefail -- "$1" <<'ROUTERS'
 work=$(mktemp -d)
@@ -33,12 +33,15 @@ for id in 1 2; do
     "${run[@]}" ip link set "lan$id" up
     "${run[@]}" ip address add "10.1.1.$id/24" dev "lan$id"
     "${run[@]}" ip -6 address add "fe80::$id/64" dev "lan$id" nodad
+    helper=0
+    if [[ $1 == restart ]]; then helper=20; fi
     cat > "$work/$id.yaml" <<CFG
 router_id: 10.0.0.$id
 ipv6: true
 hello_interval: 1
 dead_interval: 4
-restart_helper_secs: 20
+restart_helper_secs: ${helper}
+
 interfaces:
   - name: lo
     passive: true
@@ -56,7 +59,7 @@ CFG
         echo "    auth_v3: {sa_id: 2, key: test-only-link, epoch_file: $work/$id.epoch}" >> "$work/$id.yaml"
     fi
     flags=()
-    if [[ $1 == restart ]]; then flags=(--restart-grace 20); fi
+    if [[ $1 == restart || $1 == no-helper ]]; then flags=(--restart-grace 20); fi
     "${run[@]}" target/debug/ospfd "${flags[@]}" </dev/null -c "$work/$id.yaml" --control-socket "$work/$id.sock" >"$work/$id.log" 2>&1 &
     pids+=("$!")
 done
@@ -81,6 +84,13 @@ fi
 wait_route -6 2001:db8::2
 if [[ $1 == esp ]]; then
     ip -s xfrm state list nokeys | grep -E '[1-9][0-9]*\(packets\)'
+fi
+if [[ $1 == no-helper ]]; then
+    kill -USR2 "${pids[0]}"
+    sleep 4
+    grep -q 'grace requests timed out' "$work/1.log"
+    [[ ! -e $work/1.sock.restart ]]
+    wait_route -4 10.0.0.2
 fi
 if [[ $1 == restart ]]; then
     kill -USR2 "${pids[0]}"

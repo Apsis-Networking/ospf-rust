@@ -162,9 +162,13 @@ daemon with `--restart-grace 20` to request 20 seconds of assistance
 immediately after a successful exit. Send SIGUSR2 to the running daemon for
 a planned restart. SIGTERM and SIGINT still withdraw routes.
 
-The daemon checks its installed route priorities, writes a private checkpoint
-next to the control socket with a `.restart` suffix, sends link-local grace
-requests to Full peers and exits with its routes in place. The checkpoint
+The daemon sends link-local grace requests to Full peers. It retries missing
+acknowledgments once per second and stays online if any are missing after
+three seconds or the grace period expires. Acknowledgment confirms receipt.
+Configure helper mode separately on every neighbor. After all acknowledgments,
+the daemon checks its installed route priorities, writes a private checkpoint
+next to the control socket with a `.restart` suffix and exits with routes in
+place. The checkpoint
 contains local LSAs, adjacencies, election state, authentication counters
 and the forwarding table. Keep the same configuration, router ID, control
 socket, Linux boot and network namespace across the restart.
@@ -177,4 +181,5 @@ routes can persist beyond the helper deadline. An unexpected process crash
 does not initiate graceful restart.
 
 Run `bash tests/netns.sh restart` after building both binaries to exercise a
-process restart longer than the configured dead interval.
+process restart longer than the configured dead interval. Run
+`bash tests/netns.sh no-helper` to check cancellation on missing acknowledgments.

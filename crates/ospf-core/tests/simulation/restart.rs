@@ -86,3 +86,74 @@ fn restart_rebuilds_both_remote_databases() -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+#[test]
+fn grace_requests_require_all_acknowledgments() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = pair()?;
+    let old = bus.routers.get_mut("1").ok_or("missing engine")?;
+    let (mut plan, _) = old.prepare_restart(10).ok_or("no checkpoint")?;
+    assert!(!old.restart_acknowledged(&mut plan));
+    let retries = old.retry_grace(&plan, 1);
+    assert_eq!(retries.len(), 2);
+    for action in retries {
+        let peer = bus.routers.get_mut("2").ok_or("missing peer")?;
+        let event = match action {
+            OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
+                iface,
+                src: "192.0.2.1".parse()?,
+                dst,
+                bytes,
+                ttl: Some(1),
+                now_ms: bus.now_ms,
+            },
+            OspfAction::SendV3 {
+                iface,
+                src,
+                dst,
+                bytes,
+            } => OspfEvent::PacketV3 {
+                iface,
+                src,
+                dst,
+                bytes,
+                now_ms: bus.now_ms,
+            },
+            _ => return Err("unexpected action".into()),
+        };
+        let replies = peer.handle_event(event);
+        for reply in replies {
+            let event = match reply {
+                OspfAction::SendV2 { iface, dst, bytes } => OspfEvent::PacketV2 {
+                    iface,
+                    src: "192.0.2.2".parse()?,
+                    dst,
+                    bytes,
+                    ttl: Some(1),
+                    now_ms: bus.now_ms,
+                },
+                OspfAction::SendV3 {
+                    iface,
+                    src,
+                    dst,
+                    bytes,
+                } => OspfEvent::PacketV3 {
+                    iface,
+                    src,
+                    dst,
+                    bytes,
+                    now_ms: bus.now_ms,
+                },
+                _ => continue,
+            };
+            bus.routers
+                .get_mut("1")
+                .ok_or("missing engine")?
+                .handle_event(event);
+        }
+    }
+    let old = bus.routers.get_mut("1").ok_or("missing engine")?;
+    assert!(old.restart_acknowledged(&mut plan));
+    assert!(old.retry_grace(&plan, 2).is_empty());
+    assert_eq!(old.retry_grace(&plan, ospf_wire::MAX_AGE).len(), 2);
+    Ok(())
+}

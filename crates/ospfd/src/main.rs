@@ -155,6 +155,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut restart_request = None;
     let mut planned = signal(SignalKind::user_defined2())?;
     let mut sighup = signal(SignalKind::hangup()).context("register SIGHUP")?;
     let mut sigterm = signal(SignalKind::terminate()).context("register SIGTERM")?;
@@ -174,6 +175,10 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                     else{warn!("graceful restart timed out");}
                 }
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
+                if restart::Pending::poll(&mut restart_request,&cli.control_socket,&mut engine,&mut sockets,&fib).await{
+                    info!("planned restart, retaining routes");
+                    return Ok(());
+                }
             }
             Some(pkt) = sockets.rx.recv() => {
                 let (InboundPacket::V2{iface,..}|InboundPacket::V3{iface,..})=&pkt;
@@ -206,9 +211,8 @@ async fn run_daemon(cli: Cli) -> Result<()> {
             }
             _ = planned.recv() => {
                 if let Some(period)=cli.restart_grace{
-                    match restart::save(&cli.control_socket,period,&mut engine,&mut sockets,&fib).await {
-                        Ok(())=>{info!("planned restart, retaining routes");return Ok(());}
-                        Err(err)=>error!(%err,"planned restart declined"),
+                    if restart_request.is_none(){
+                        restart_request=restart::Pending::begin(period,&mut engine,&mut sockets,&fib).await;
                     }
                 }else{warn!("planned restart disabled");}
             }

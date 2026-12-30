@@ -40,6 +40,15 @@ impl RestartState {
 impl OspfEngine {
     fn send_grace(&mut self, peers: &[NeighborSnapshot], grace: Grace, out: &mut Vec<OspfAction>) {
         for peer in peers {
+            if grace.age != 0 && grace.age != ospf_wire::MAX_AGE {
+                let key = (peer.interface.clone(), peer.router_id);
+                if !match peer.address {
+                    IpAddr::V4(_) => self.v2.grace_acks.contains_key(&key),
+                    IpAddr::V6(_) => self.v3.grace_acks.contains_key(&key),
+                } {
+                    continue;
+                }
+            }
             let virtual_iface = self
                 .v2
                 .vlinks
@@ -56,8 +65,8 @@ impl OspfEngine {
                 continue;
             };
             match peer.address {
-                IpAddr::V4(dst) => self.v2.grace(iface, dst, grace, out),
-                IpAddr::V6(dst) => v3::restart::grace(iface, dst, grace, out),
+                IpAddr::V4(dst) => self.v2.grace(iface, peer.router_id, dst, grace, out),
+                IpAddr::V6(dst) => self.v3.grace(peer.router_id, iface, dst, grace, out),
             }
         }
     }
@@ -86,7 +95,12 @@ impl OspfEngine {
             age: 0,
         };
         let mut out = Vec::new();
+        self.v2.grace_acks.clear();
+        self.v3.grace_acks.clear();
         self.send_grace(&peers, grace, &mut out);
+        if out.len() != peers.len() {
+            return None;
+        }
         Some((
             RestartState {
                 v2: self.v2.save(router),
@@ -101,6 +115,30 @@ impl OspfEngine {
             },
             out,
         ))
+    }
+
+    /// Retransmit outstanding requests or flush all requests with MaxAge on cancellation.
+    pub fn retry_grace(&mut self, state: &RestartState, age: u16) -> Vec<OspfAction> {
+        let mut out = Vec::new();
+        let mut grace = state.recovery.grace;
+        grace.age = age;
+        self.send_grace(&state.recovery.peers, grace, &mut out);
+        out
+    }
+
+    /// Finalize local LSAs and transmit counters only after all peers acknowledge.
+    pub fn restart_acknowledged(&self, state: &mut RestartState) -> bool {
+        if state.recovery.grace.sequence != self.grace_sequence
+            || !self.v2.grace_acks.is_empty()
+            || !self.v3.grace_acks.is_empty()
+            || self.installed_rib != state.routes
+            || !self.adjacencies_ready(&state.recovery)
+        {
+            return false;
+        }
+        state.v2 = self.v2.save(self.config.router_id);
+        state.v3 = self.v3.save(self.config.router_id);
+        true
     }
 
     /// Restore the local database on a fresh engine with a deadline in event time.
@@ -128,18 +166,21 @@ impl OspfEngine {
         self.recovery.is_some()
     }
 
-    pub(super) fn poll_restart(&mut self, now: u64, cancel: bool, out: &mut Vec<OspfAction>) {
-        let Some(state) = self.recovery.as_ref() else {
-            return;
-        };
-        let ready = state.peers.iter().all(|peer| match peer.address {
+    fn adjacencies_ready(&self, state: &Recovery) -> bool {
+        state.peers.iter().all(|peer| match peer.address {
             IpAddr::V4(src) => self
                 .v2
                 .neighbors
                 .get(&(peer.interface.clone(), peer.router_id))
                 .is_some_and(|n| n.state == NeighborState::Full && n.src_ip == src),
             IpAddr::V6(src) => self.v3.full(&peer.interface, peer.router_id, src),
-        });
+        })
+    }
+    pub(super) fn poll_restart(&mut self, now: u64, cancel: bool, out: &mut Vec<OspfAction>) {
+        let Some(state) = self.recovery.as_ref() else {
+            return;
+        };
+        let ready = self.adjacencies_ready(state);
         if !cancel && !ready && now < state.deadline {
             return;
         }

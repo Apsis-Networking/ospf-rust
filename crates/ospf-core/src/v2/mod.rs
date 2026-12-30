@@ -45,6 +45,7 @@ use crate::v2::virtual_link::{
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
 pub(crate) struct V2Engine {
+    pub(crate) grace_acks: BTreeMap<(String, Ipv4Addr), LsaHeaderV2>,
     pub(crate) recovering: bool,
     pub(crate) translators: crate::nssa::Election,
     pub(crate) ifaces: BTreeMap<String, InterfaceRuntime>,
@@ -63,6 +64,7 @@ impl V2Engine {
         let mut neighbors = BTreeMap::new();
         sync_virtual_links(config, &mut vlinks, &mut neighbors);
         let mut eng = Self {
+            grace_acks: BTreeMap::new(),
             recovering: false,
             translators: crate::nssa::Election::default(),
             ifaces,

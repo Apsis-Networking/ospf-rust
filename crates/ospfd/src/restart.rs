@@ -1,6 +1,8 @@
 //! Single-use planned-restart state in the validated control socket directory.
+mod pending;
 use super::{OspfEngine, RtnetlinkFibBackend, Sockets, apply_actions};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+pub(super) use pending::Pending;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -14,8 +16,8 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 type Replay = Vec<(([u8; 4], u8), u64)>;
 
 #[derive(Serialize, Deserialize)]
-struct Checkpoint {
-    protocol: ospf_core::engine::RestartState,
+struct Checkpoint<P = ospf_core::engine::RestartState> {
+    protocol: P,
     netns: u64,
     boot: String,
     expires: u64,
@@ -41,7 +43,7 @@ fn path(socket: &Path) -> PathBuf {
     name.into()
 }
 
-fn store(path: &Path, state: &Checkpoint) -> Result<()> {
+fn store(path: &Path, state: &Checkpoint<impl Serialize>) -> Result<()> {
     let data = serde_json::to_vec(state)?;
     ensure!(data.len() as u64 <= MAX_BYTES, "restart state too large");
     let mut file = OpenOptions::new()
@@ -56,9 +58,10 @@ fn store(path: &Path, state: &Checkpoint) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn save(
+async fn save(
     socket: &Path,
-    period: u32,
+    expires: u64,
+    protocol: &ospf_core::engine::RestartState,
     engine: &mut OspfEngine,
     sockets: &mut Sockets,
     fib: &RtnetlinkFibBackend,
@@ -68,9 +71,6 @@ pub(super) async fn save(
         fib.owns_routes(engine.routes()).await,
         "kernel updates incomplete"
     );
-    let (protocol, actions) = engine
-        .prepare_restart(period)
-        .context("no eligible stable adjacency for restart")?;
     let replay = sockets
         .auth
         .iter()
@@ -85,11 +85,11 @@ pub(super) async fn save(
         protocol,
         netns,
         boot,
-        expires: uptime() + u64::from(period) * 1000,
+        expires,
         replay,
     };
     store(&path(socket), &state)?;
-    apply_actions(actions, engine.config(), sockets, fib).await;
+
     Ok(())
 }
 

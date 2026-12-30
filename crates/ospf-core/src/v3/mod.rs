@@ -50,6 +50,7 @@ struct NeighborV3 {
 /// Self-contained OSPFv3 protocol state machine.
 #[derive(Debug)]
 pub(crate) struct V3Engine {
+    pub(crate) grace_acks: BTreeMap<(String, Ipv4Addr), LsaHeaderV3>,
     pub(crate) recovering: bool,
     pub(crate) translators: crate::nssa::Election,
     lans: BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
@@ -61,6 +62,7 @@ pub(crate) struct V3Engine {
 impl V3Engine {
     pub(crate) fn new(config: &EngineConfig) -> Self {
         let mut eng = Self {
+            grace_acks: BTreeMap::new(),
             recovering: false,
             translators: crate::nssa::Election::default(),
             lans: BTreeMap::new(),
@@ -257,7 +259,13 @@ impl V3Engine {
             }
             OspfV3Body::LsAck(headers) => {
                 if let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
+                    let peer = (iface.name.clone(), peer_rid);
                     for h in headers {
+                        if self.grace_acks.get(&peer).is_some_and(|sent| {
+                            sent.key() == h.key() && sent.cmp_freshness(&h) == Ordering::Equal
+                        }) {
+                            self.grace_acks.remove(&peer);
+                        }
                         let k = h.key();
                         if n.pending
                             .get(&k)

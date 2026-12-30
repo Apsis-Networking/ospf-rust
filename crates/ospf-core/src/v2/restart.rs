@@ -18,6 +18,7 @@ impl V2Engine {
     pub(crate) fn grace(
         &mut self,
         iface: &InterfaceConfig,
+        peer: Ipv4Addr,
         dst: Ipv4Addr,
         grace: Grace,
         out: &mut Vec<OspfAction>,
@@ -37,6 +38,10 @@ impl V2Engine {
         );
         lsa.header.ls_type = 9;
         lsa.finalize();
+        if grace.age == 0 {
+            self.grace_acks
+                .insert((iface.name.clone(), peer), lsa.header);
+        }
         let packet = OspfV2Packet {
             header: v2_header(grace.router, iface.area),
             body: OspfV2Body::Lsu(vec![lsa]),
