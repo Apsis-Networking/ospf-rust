@@ -1,9 +1,11 @@
 //! Declarative YAML/JSON configuration schema and validator for `ospfd`.
 
-use std::collections::BTreeSet;
+mod validate;
+
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -24,7 +26,7 @@ pub enum ConfigError {
     Validation(String),
 }
 
-/// Interface network type in config files.
+/// Interface network type in config files (RFC 2328 §9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConfigNetworkType {
@@ -33,6 +35,101 @@ pub enum ConfigNetworkType {
     PointToPoint,
     /// Broadcast multi-access link.
     Broadcast,
+    /// Non-Broadcast Multi-Access (NBMA) link.
+    Nbma,
+    /// Point-to-Multipoint link.
+    PointToMultipoint,
+    /// Loopback interface.
+    Loopback,
+}
+
+/// OSPFv2 packet authentication configuration (RFC 2328 Appendix D).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ConfigAuth {
+    /// `AuType` 0: No authentication.
+    #[default]
+    Null,
+    /// `AuType` 1: Simple password (up to 8 bytes).
+    Simple {
+        /// Cleartext password (at most 8 bytes).
+        password: String,
+    },
+    /// `AuType` 2: Keyed MD5 cryptographic authentication.
+    Md5 {
+        /// Key ID (`0..=255`).
+        key_id: u8,
+        /// Secret key (1..=16 bytes).
+        key: String,
+    },
+}
+
+/// OSPF area type configuration (RFC 2328 §3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ConfigAreaType {
+    /// Standard area accepting all LSA types.
+    #[default]
+    Normal,
+    /// Stub area blocking Type-5 AS-External LSAs.
+    Stub {
+        /// If true, also suppress Type-3 Summary-LSAs except default route (totally stubby).
+        #[serde(default)]
+        no_summary: bool,
+        /// Cost advertised by ABRs for the default route `0.0.0.0/0`.
+        #[serde(default = "default_stub_cost")]
+        default_cost: u32,
+    },
+}
+
+/// ABR address range summarization entry (RFC 2328 §3.5 / §12.4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaRangeFileConfig {
+    /// Summarized IPv4 prefix.
+    pub prefix: Ipv4Net,
+    /// Whether to advertise this aggregate into other areas (false = suppress).
+    #[serde(default = "default_true")]
+    pub advertise: bool,
+}
+
+/// Per-area configuration block (RFC 2328 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaFileConfig {
+    /// 32-bit Area ID.
+    pub id: Ipv4Addr,
+    /// Area type (`normal` or `stub`).
+    #[serde(default)]
+    pub area_type: ConfigAreaType,
+    /// Optional ABR address summarization ranges.
+    #[serde(default)]
+    pub ranges: Vec<AreaRangeFileConfig>,
+}
+
+/// Virtual link configuration block (RFC 2328 §15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtualLinkFileConfig {
+    /// Non-backbone, non-stub transit area ID.
+    pub transit_area: Ipv4Addr,
+    /// Router ID of the remote ABR endpoint.
+    pub neighbor_router_id: Ipv4Addr,
+    /// Optional Hello interval override (seconds).
+    #[serde(default)]
+    pub hello_interval: Option<u16>,
+    /// Optional Dead interval override (seconds).
+    #[serde(default)]
+    pub dead_interval: Option<u32>,
+    /// Retransmission interval (`RxmtInterval`) in seconds.
+    #[serde(default = "default_retransmit_interval")]
+    pub retransmit_interval: u16,
+    /// Interface transit delay (`InfTransDelay`) in seconds.
+    #[serde(default = "default_transmit_delay")]
+    pub transmit_delay: u16,
+    /// Optional OSPFv2 authentication for this virtual link.
+    #[serde(default)]
+    pub auth: Option<ConfigAuth>,
 }
 
 /// IETF RFC 8405 SPF delay timers in milliseconds.
@@ -101,6 +198,24 @@ const fn default_priority() -> u8 {
 const fn default_true() -> bool {
     true
 }
+const fn default_retransmit_interval() -> u16 {
+    5
+}
+const fn default_transmit_delay() -> u16 {
+    1
+}
+const fn default_poll_interval() -> u32 {
+    120
+}
+const fn default_stub_cost() -> u32 {
+    1
+}
+const fn default_external_metric_type() -> u8 {
+    2
+}
+const fn default_external_metric() -> u32 {
+    20
+}
 
 /// Per-interface OSPF configuration block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,15 +235,30 @@ pub struct InterfaceFileConfig {
     /// Optional per-interface dead interval override (seconds).
     #[serde(default)]
     pub dead_interval: Option<u32>,
+    /// Retransmission interval (`RxmtInterval`, seconds).
+    #[serde(default = "default_retransmit_interval")]
+    pub retransmit_interval: u16,
+    /// Interface transit delay (`InfTransDelay`, seconds).
+    #[serde(default = "default_transmit_delay")]
+    pub transmit_delay: u16,
+    /// NBMA poll interval (seconds).
+    #[serde(default = "default_poll_interval")]
+    pub poll_interval: u32,
     /// Router priority (0..=255).
     #[serde(default = "default_priority")]
     pub priority: u8,
-    /// Network type (`point-to-point` or `broadcast`).
+    /// Network type (`point-to-point`, `broadcast`, `nbma`, `point-to-multipoint`, `loopback`).
     #[serde(default)]
     pub network_type: ConfigNetworkType,
     /// Passive interface (advertised as stub without sending Hellos).
     #[serde(default)]
     pub passive: bool,
+    /// Optional OSPFv2 authentication configuration.
+    #[serde(default)]
+    pub auth: Option<ConfigAuth>,
+    /// Static neighbor IPv4 addresses (required for NBMA, optional for P2MP).
+    #[serde(default)]
+    pub neighbors: Vec<Ipv4Addr>,
 }
 
 /// Top-level `ospfd` configuration file.
@@ -146,6 +276,15 @@ pub struct OspfConfig {
     /// Redistribute connected non-OSPF prefixes as external LSAs.
     #[serde(default = "default_true")]
     pub redistribute_connected: bool,
+    /// External metric type for redistributed routes (`1` or `2`).
+    #[serde(default = "default_external_metric_type")]
+    pub external_metric_type: u8,
+    /// External metric value for redistributed routes (24-bit).
+    #[serde(default = "default_external_metric")]
+    pub external_metric: u32,
+    /// RFC 1583 external route cost compatibility mode (RFC 2328 §16.4.1).
+    #[serde(default)]
+    pub rfc1583_compatibility: bool,
     /// Default hello interval in seconds.
     #[serde(default = "default_hello_interval")]
     pub hello_interval: u16,
@@ -155,6 +294,12 @@ pub struct OspfConfig {
     /// IETF RFC 8405 SPF delay parameters.
     #[serde(default)]
     pub spf_delay: SpfDelayFileConfig,
+    /// Optional per-area parameters (stub areas, address ranges).
+    #[serde(default)]
+    pub areas: Vec<AreaFileConfig>,
+    /// Optional RFC 2328 §15 virtual links.
+    #[serde(default)]
+    pub virtual_links: Vec<VirtualLinkFileConfig>,
     /// Participating interfaces.
     pub interfaces: Vec<InterfaceFileConfig>,
 }
@@ -206,55 +351,7 @@ impl OspfConfig {
     ///
     /// Returns [`ConfigError::Validation`] if any invariant is violated.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.router_id.is_unspecified() {
-            return Err(ConfigError::Validation(
-                "router_id must not be 0.0.0.0".to_string(),
-            ));
-        }
-        if self.hello_interval == 0 {
-            return Err(ConfigError::Validation(
-                "hello_interval must be >= 1".to_string(),
-            ));
-        }
-        if self.dead_interval <= u32::from(self.hello_interval) {
-            return Err(ConfigError::Validation(
-                "dead_interval must be strictly greater than hello_interval".to_string(),
-            ));
-        }
-        if self.interfaces.is_empty() {
-            return Err(ConfigError::Validation(
-                "at least one interface must be configured".to_string(),
-            ));
-        }
-        let mut seen = BTreeSet::new();
-        for iface in &self.interfaces {
-            if iface.name.trim().is_empty() {
-                return Err(ConfigError::Validation(
-                    "interface name must not be empty".to_string(),
-                ));
-            }
-            if !seen.insert(iface.name.as_str()) {
-                return Err(ConfigError::Validation(format!(
-                    "duplicate interface name: {}",
-                    iface.name
-                )));
-            }
-            let hi = iface.hello_interval.unwrap_or(self.hello_interval);
-            let di = iface.dead_interval.unwrap_or(self.dead_interval);
-            if hi == 0 || di <= u32::from(hi) {
-                return Err(ConfigError::Validation(format!(
-                    "interface {} has invalid hello/dead intervals ({hi}/{di})",
-                    iface.name
-                )));
-            }
-            if !iface.passive && iface.cost == 0 {
-                return Err(ConfigError::Validation(format!(
-                    "non-passive interface {} must have cost >= 1",
-                    iface.name
-                )));
-            }
-        }
-        Ok(())
+        validate::validate_config(self)
     }
 }
 
@@ -270,20 +367,96 @@ area: 0.0.0.0
 ipv6: true
 hello_interval: 2
 dead_interval: 6
+areas:
+  - id: 0.0.0.1
+    area_type:
+      type: stub
+      no_summary: true
+      default_cost: 5
+    ranges:
+      - prefix: 10.1.0.0/16
+        advertise: true
+  - id: 0.0.0.2
+    area_type:
+      type: normal
+virtual_links:
+  - transit_area: 0.0.0.2
+    neighbor_router_id: 10.255.0.2
+    auth:
+      type: md5
+      key_id: 1
+      key: supersecret
 interfaces:
   - name: lo
     passive: true
+    network_type: loopback
   - name: eth0
     cost: 10
     network_type: point-to-point
+    auth:
+      type: simple
+      password: ospfpwd
+  - name: eth1
+    cost: 20
+    network_type: nbma
+    neighbors:
+      - 10.0.2.2
 ";
         let cfg = OspfConfig::from_yaml_str(yaml);
-        assert!(cfg.is_ok());
+        assert!(cfg.is_ok(), "unexpected error: {cfg:?}");
         if let Ok(c) = cfg {
             assert_eq!(c.router_id, Ipv4Addr::new(10, 255, 0, 1));
             assert!(c.ipv6);
-            assert_eq!(c.interfaces.len(), 2);
+            assert_eq!(c.interfaces.len(), 3);
+            assert_eq!(c.areas.len(), 2);
+            assert_eq!(c.virtual_links.len(), 1);
         }
+    }
+
+    #[test]
+    fn rejects_invalid_rfc2328_config_invariants() {
+        // Stub backbone
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\nareas:\n  - id: 0.0.0.0\n    area_type:\n      type: stub\ninterfaces:\n  - name: eth0\n"
+            )
+            .is_err()
+        );
+        // Virtual link through stub area
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\nareas:\n  - id: 0.0.0.1\n    area_type:\n      type: stub\nvirtual_links:\n  - transit_area: 0.0.0.1\n    neighbor_router_id: 2.2.2.2\ninterfaces:\n  - name: eth0\n"
+            )
+            .is_err()
+        );
+        // Virtual link through backbone
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\nvirtual_links:\n  - transit_area: 0.0.0.0\n    neighbor_router_id: 2.2.2.2\ninterfaces:\n  - name: eth0\n"
+            )
+            .is_err()
+        );
+        // Simple password > 8 bytes
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\ninterfaces:\n  - name: eth0\n    auth:\n      type: simple\n      password: toolongpassword\n"
+            )
+            .is_err()
+        );
+        // MD5 key > 16 bytes
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\ninterfaces:\n  - name: eth0\n    auth:\n      type: md5\n      key_id: 1\n      key: 0123456789abcdef0\n"
+            )
+            .is_err()
+        );
+        // Invalid external_metric_type
+        assert!(
+            OspfConfig::from_yaml_str(
+                "router_id: 1.1.1.1\nexternal_metric_type: 3\ninterfaces:\n  - name: eth0\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -321,7 +494,6 @@ interfaces:
             assert!(OspfConfig::from_file(&json_path).is_ok());
         }
 
-        // Invalid intervals & empty interfaces & zero cost
         assert!(
             OspfConfig::from_yaml_str(
                 "router_id: 1.1.1.1\nhello_interval: 0\ninterfaces:\n  - name: eth0\n"

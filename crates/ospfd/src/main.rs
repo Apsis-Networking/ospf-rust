@@ -118,8 +118,11 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
             priority: ic.priority,
             mtu: kernel.map_or(1500, |k| k.mtu),
             network_type: match ic.network_type {
-                ConfigNetworkType::PointToPoint => NetworkType::PointToPoint,
                 ConfigNetworkType::Broadcast => NetworkType::Broadcast,
+                ConfigNetworkType::PointToPoint
+                | ConfigNetworkType::Nbma
+                | ConfigNetworkType::PointToMultipoint
+                | ConfigNetworkType::Loopback => NetworkType::PointToPoint,
             },
             passive: ic.passive,
             up: kernel.is_some_and(|k| k.up),
