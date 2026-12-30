@@ -101,3 +101,19 @@ fn v3_loopback() -> Result {
     assert!(e.handle_event(OspfEvent::Tick { now_ms: 100 }).is_empty());
     Ok(())
 }
+
+#[test]
+fn stale_deadline_on_spf_trigger() {
+    let mut delay = ospf_core::SpfDelay::new(SpfDelayConfig {
+        init_delay_ms: 50,
+        short_delay_ms: 100,
+        long_delay_ms: 1000,
+        holddown_ms: 2000,
+        time_to_learn_ms: 500,
+    });
+    delay.trigger(0);
+    assert!(delay.poll(100));
+    assert!(!delay.poll(1999));
+    delay.trigger(2001);
+    assert!(delay.poll(2051));
+}

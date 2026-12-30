@@ -42,6 +42,7 @@ impl SpfDelay {
 
     /// Notify the scheduler of an IGP topology event at `now_ms`.
     pub fn trigger(&mut self, now_ms: u64) {
+        self.expire(now_ms);
         self.holddown_until_ms = Some(now_ms.saturating_add(self.cfg.holddown_ms));
         match self.state {
             BackoffState::Quiet => {
@@ -65,8 +66,7 @@ impl SpfDelay {
         }
     }
 
-    /// Advance timers to `now_ms`; returns `true` if an SPF calculation should run now.
-    pub fn poll(&mut self, now_ms: u64) -> bool {
+    fn expire(&mut self, now_ms: u64) {
         if let Some(ttl) = self.time_to_learn_until_ms
             && now_ms >= ttl
         {
@@ -82,6 +82,11 @@ impl SpfDelay {
             self.time_to_learn_until_ms = None;
             self.state = BackoffState::Quiet;
         }
+    }
+
+    /// Advance timers to `now_ms`; returns `true` if an SPF calculation should run now.
+    pub fn poll(&mut self, now_ms: u64) -> bool {
+        self.expire(now_ms);
         if let Some(due) = self.spf_due_ms
             && now_ms >= due
         {
