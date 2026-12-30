@@ -24,7 +24,7 @@ fn prefix(net: IpNet) -> Option<OspfV3Prefix> {
 impl V3Engine {
     pub(super) fn advertise_border(
         &mut self,
-        c: &EngineConfig,
+        config: &EngineConfig,
         areas: &Areas,
         inter: &super::routes::Paths,
         actions: &mut Vec<OspfAction>,
@@ -34,21 +34,29 @@ impl V3Engine {
         if areas.len() > 1 {
             for &target in areas.keys() {
                 let mut nets = BTreeMap::new();
-                if let AreaType::Stub { default_cost, .. } = c.area_type(target) {
+                if let AreaType::Stub { default_cost, .. } = config.area_type(target) {
                     nets.insert(IpNet::V6(ipnet::Ipv6Net::default()), default_cost);
                 }
                 if !matches!(
-                    c.area_type(target),
+                    config.area_type(target),
                     AreaType::Stub {
                         no_summary: true,
                         ..
                     }
                 ) {
-                    for i in c.interfaces.iter().filter(|i| i.up && i.area != target) {
-                        for p in &i.ipv6_prefixes {
+                    for iface in config
+                        .interfaces
+                        .iter()
+                        .filter(|iface| iface.up && iface.area != target)
+                    {
+                        for p in &iface.ipv6_prefixes {
                             nets.insert(
                                 IpNet::V6(p.trunc()),
-                                if i.passive { 0 } else { u32::from(i.cost) },
+                                if iface.passive {
+                                    0
+                                } else {
+                                    u32::from(iface.cost)
+                                },
                             );
                         }
                     }
@@ -65,8 +73,8 @@ impl V3Engine {
                             let cost = nets.entry(r.prefix).or_insert(r.metric);
                             *cost = (*cost).min(r.metric);
                         }
-                        if c.area_type(target) == AreaType::Normal
-                            && c.area_type(source) == AreaType::Normal
+                        if config.area_type(target) == AreaType::Normal
+                            && config.area_type(source) == AreaType::Normal
                         {
                             for (&router, (cost, _, flags)) in &paths.routers {
                                 if flags & 2 != 0 {
@@ -75,7 +83,7 @@ impl V3Engine {
                                         LsaV3::new(
                                             0,
                                             router.into(),
-                                            c.router_id,
+                                            config.router_id,
                                             self.self_seq,
                                             LsaBodyV3::InterRouter {
                                                 router,
@@ -96,7 +104,7 @@ impl V3Engine {
                             LsaV3::new(
                                 0,
                                 id,
-                                c.router_id,
+                                config.router_id,
                                 self.self_seq,
                                 LsaBodyV3::InterPrefix { prefix, metric },
                             ),
@@ -105,23 +113,25 @@ impl V3Engine {
                 }
             }
         }
-        desired.extend(self.external_lsas(c, areas));
-        let changes = self.reconcile(c.router_id, desired, &[0x2003, 0x2004, 0x4005, 0x2007]);
-        self.flood(c, &changes, None, actions);
+        desired.extend(self.external_lsas(config, areas));
+        let changes = self.reconcile(config.router_id, desired, &[0x2003, 0x2004, 0x4005, 0x2007]);
+        self.flood(config, &changes, None, actions);
     }
 
-    fn external_lsas(&self, c: &EngineConfig, areas: &Areas) -> Vec<Update> {
-        let normal = areas.keys().any(|a| c.area_type(*a) == AreaType::Normal);
+    fn external_lsas(&self, config: &EngineConfig, areas: &Areas) -> Vec<Update> {
+        let normal = areas
+            .keys()
+            .any(|a| config.area_type(*a) == AreaType::Normal);
         let mut entries = BTreeMap::new();
-        if c.redistribute_connected {
-            for net in &c.connected_v6 {
+        if config.redistribute_connected {
+            for net in &config.connected_v6 {
                 let Some(prefix) = prefix(IpNet::V6(*net)) else {
                     continue;
                 };
                 let ext = ExternalV3 {
                     prefix,
-                    type2: c.external_metric_type != 1,
-                    metric: c.external_metric,
+                    type2: config.external_metric_type != 1,
+                    metric: config.external_metric,
                     forwarding: None,
                     tag: None,
                     reference: None,
@@ -129,14 +139,17 @@ impl V3Engine {
                 if normal {
                     entries.insert((Scope::As, IpNet::V6(*net)), ext);
                 }
-                for &area in areas.keys().filter(|a| c.area_type(**a) == AreaType::Nssa) {
+                for &area in areas
+                    .keys()
+                    .filter(|a| config.area_type(**a) == AreaType::Nssa)
+                {
                     let mut local = ext;
                     if !normal {
-                        local.forwarding = c
+                        local.forwarding = config
                             .interfaces
                             .iter()
-                            .filter(|i| i.up && i.area == area)
-                            .flat_map(|i| &i.ipv6_prefixes)
+                            .filter(|iface| iface.up && iface.area == area)
+                            .flat_map(|iface| &iface.ipv6_prefixes)
                             .map(ipnet::Ipv6Net::addr)
                             .find(|a| {
                                 !a.is_unicast_link_local()
@@ -152,17 +165,17 @@ impl V3Engine {
             }
         }
         if normal {
-            for ((scope, k), lsa) in &self.lsdb {
+            for ((scope, lsa_key), lsa) in &self.lsdb {
                 if let (Scope::Area(area), LsaBodyV3::Nssa(mut ext)) = (scope, lsa.body.clone())
                     && !lsa.header.is_max_age()
                     && ext.prefix.prefix_options & 8 != 0
                     && ext.forwarding.is_some()
                     && let Some(paths) = areas.get(area)
-                    && paths.routers.contains_key(&k.advertising_router)
+                    && paths.routers.contains_key(&lsa_key.advertising_router)
                     && !paths
                         .routers
                         .iter()
-                        .any(|(id, r)| *id > c.router_id && r.2 & 1 != 0)
+                        .any(|(id, r)| *id > config.router_id && r.2 & 1 != 0)
                     && let Some(net) = destination(ext.prefix)
                 {
                     ext.prefix.prefix_options &= !8;
@@ -178,7 +191,10 @@ impl V3Engine {
                 } else {
                     LsaBodyV3::Nssa(e)
                 };
-                (scope, LsaV3::new(0, id, c.router_id, self.self_seq, body))
+                (
+                    scope,
+                    LsaV3::new(0, id, config.router_id, self.self_seq, body),
+                )
             })
             .collect()
     }

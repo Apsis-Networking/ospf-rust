@@ -10,6 +10,8 @@ use ospf_core::{
 };
 
 struct VirtualBus {
+    dropped: VecDeque<u8>,
+    largest_packet: usize,
     routers: BTreeMap<String, OspfEngine>,
     /// Point-to-point links: `(router_a, if_a) <-> (router_b, if_b)`.
     links: BTreeMap<(String, String), (String, String)>,
@@ -22,6 +24,8 @@ impl VirtualBus {
     fn new() -> Self {
         Self {
             routers: BTreeMap::new(),
+            dropped: VecDeque::new(),
+            largest_packet: 0,
             links: BTreeMap::new(),
             iface_v4: BTreeMap::new(),
             now_ms: 0,
@@ -129,6 +133,11 @@ impl VirtualBus {
                         dst,
                         bytes,
                     } => {
+                        self.largest_packet = self.largest_packet.max(bytes.len());
+                        if self.dropped.front() == bytes.get(1) {
+                            self.dropped.pop_front();
+                            continue;
+                        }
                         if let Some((peer, peer_if)) = self.links.get(&(target.clone(), iface)) {
                             queue.push_back((
                                 peer.clone(),

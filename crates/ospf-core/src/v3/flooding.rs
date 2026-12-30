@@ -55,13 +55,24 @@ impl V3Engine {
                 None => true,
                 Some(existing) => lsa.header.cmp_freshness(&existing.header) == Ordering::Greater,
             };
+            if let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
+                if n.requested
+                    .get(&key)
+                    .is_some_and(|h| lsa.header.cmp_freshness(h) != Ordering::Less)
+                {
+                    n.requested.remove(&key);
+                }
+                if n.pending
+                    .get(&key)
+                    .is_some_and(|h| lsa.header.cmp_freshness(h) != Ordering::Less)
+                {
+                    n.pending.remove(&key);
+                }
+            }
             if is_newer && key.advertising_router != config.router_id {
                 self.lsdb.insert((scope, key), lsa.clone());
                 to_flood.push((scope, lsa));
                 changed = true;
-            }
-            if let Some(nbr) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
-                nbr.requested.remove(&key);
             }
         }
         if !acks.is_empty() {

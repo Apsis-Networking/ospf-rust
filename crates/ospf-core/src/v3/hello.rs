@@ -1,7 +1,7 @@
 //! Neighbor discovery.
 use super::{
-    BTreeSet, DbdFlags, DbdV3, EngineConfig, HelloV3, InterfaceConfig, Ipv4Addr, Ipv6Addr,
-    NeighborState, NeighborV3, OspfAction, OspfV3Body, OspfV3Packet, V3Engine, v3_header,
+    DbdFlags, DbdV3, EngineConfig, HelloV3, InterfaceConfig, Ipv4Addr, Ipv6Addr, NeighborState,
+    NeighborV3, OspfAction, OspfV3Body, OspfV3Packet, V3Engine, v3_header,
 };
 impl V3Engine {
     #[allow(clippy::too_many_arguments)]
@@ -63,8 +63,9 @@ impl V3Engine {
             dead_at_ms: dead_at,
             is_master: config.router_id > peer_rid,
             dd_seq: 1,
-            dbd_sent: false,
-            requested: BTreeSet::new(),
+            exchange: super::exchange::Exchange::default(),
+            pending: std::collections::BTreeMap::new(),
+            requested: std::collections::BTreeMap::new(),
         });
         if config.restart_helper_secs != 0
             && entry.helper.active(now_ms)
@@ -87,7 +88,8 @@ impl V3Engine {
                 NeighborState::Init
             };
             entry.requested.clear();
-            entry.dbd_sent = false;
+            entry.exchange = super::exchange::Exchange::default();
+            entry.pending.clear();
             if !two_way {
                 self.emit_hello(config, iface, actions);
             }
@@ -101,6 +103,9 @@ impl V3Engine {
             entry.is_master = config.router_id > peer_rid;
             let dd_seq = entry.dd_seq;
             let dbd = initial_dbd(config, iface, dd_seq);
+            entry.exchange.last = Some(dbd.clone());
+            entry.exchange.retry_at =
+                now_ms.saturating_add(u64::from(iface.retransmit_interval) * 1000);
             actions.push(OspfAction::SendV3 {
                 iface: iface.name.clone(),
                 src: local_ll,

@@ -25,25 +25,25 @@ pub(super) fn destination(p: OspfV3Prefix) -> Option<IpNet> {
 impl V3Engine {
     pub(crate) fn compute_spf(
         &mut self,
-        c: &EngineConfig,
+        config: &EngineConfig,
         actions: &mut Vec<OspfAction>,
     ) -> Vec<RouteEntry> {
         let peers = self
             .neighbors
             .iter()
             .filter(|(_, n)| n.state >= NeighborState::TwoWay)
-            .map(|(k, n)| (k.clone(), n.src_ip))
+            .map(|(lsa_key, n)| (lsa_key.clone(), n.src_ip))
             .collect();
         let mut areas = Areas::new();
         let mut intra = Paths::new();
-        for area in crate::v2::originate::active_areas(c, false) {
+        for area in crate::v2::originate::active_areas(config, false) {
             let db = self
                 .lsdb
                 .iter()
                 .filter(|((scope, _), _)| *scope == Scope::Area(area))
-                .map(|((_, k), v)| (*k, v.clone()))
+                .map(|((_, lsa_key), v)| (*lsa_key, v.clone()))
                 .collect();
-            let paths = spf::area_paths(c.router_id, &db, &c.interfaces, &peers);
+            let paths = spf::area_paths(config.router_id, &db, &config.interfaces, &peers);
             for r in &paths.routes {
                 insert_route(
                     &mut intra,
@@ -55,16 +55,16 @@ impl V3Engine {
             areas.insert(area, paths);
         }
         let mut inter = Paths::new();
-        self.summaries(c, &mut areas, &mut inter);
-        self.advertise_border(c, &areas, &inter, actions);
+        self.summaries(config, &mut areas, &mut inter);
+        self.advertise_border(config, &areas, &inter, actions);
         for (prefix, path) in inter {
             intra.entry(prefix).or_insert(path);
         }
-        let external = self.externals(c, &areas, &intra);
+        let external = self.externals(config, &areas, &intra);
         for (prefix, path) in external {
             intra.entry(prefix).or_insert(path);
         }
-        for iface in &c.interfaces {
+        for iface in &config.interfaces {
             for p in &iface.ipv6_prefixes {
                 intra.remove(&IpNet::V6(p.trunc()));
             }
@@ -72,35 +72,35 @@ impl V3Engine {
         finalize_routes(intra)
     }
 
-    fn summaries(&self, c: &EngineConfig, areas: &mut Areas, inter: &mut Paths) {
+    fn summaries(&self, config: &EngineConfig, areas: &mut Areas, inter: &mut Paths) {
         let abr = areas.len() > 1;
-        for ((scope, k), l) in &self.lsdb {
+        for ((scope, lsa_key), lsa) in &self.lsdb {
             let Scope::Area(a) = scope else {
                 continue;
             };
             if abr && !a.is_unspecified()
-                || l.header.is_max_age()
-                || k.advertising_router == c.router_id
+                || lsa.header.is_max_age()
+                || lsa_key.advertising_router == config.router_id
             {
                 continue;
             }
             let Some(paths) = areas.get_mut(a) else {
                 continue;
             };
-            let Some((cost, hops, flags)) = paths.routers.get(&k.advertising_router) else {
+            let Some((cost, hops, flags)) = paths.routers.get(&lsa_key.advertising_router) else {
                 continue;
             };
             if flags & 1 == 0 {
                 continue;
             }
-            match l.body {
+            match lsa.body {
                 LsaBodyV3::InterPrefix { prefix, metric } if metric < LS_INFINITY => {
                     if let Some(net) = destination(prefix) {
                         insert_route(inter, net, cost.saturating_add(metric), hops);
                     }
                 }
                 LsaBodyV3::InterRouter { router, metric, .. }
-                    if metric < LS_INFINITY && router != c.router_id =>
+                    if metric < LS_INFINITY && router != config.router_id =>
                 {
                     let candidate = (cost.saturating_add(metric), hops.clone(), 2);
                     paths.routers.entry(router).or_insert(candidate);
@@ -110,15 +110,15 @@ impl V3Engine {
         }
     }
 
-    fn externals(&self, c: &EngineConfig, areas: &Areas, internal: &Paths) -> Paths {
+    fn externals(&self, config: &EngineConfig, areas: &Areas, internal: &Paths) -> Paths {
         let mut best = BTreeMap::new();
         let mut paths = Paths::new();
-        for ((scope, k), l) in &self.lsdb {
-            let (LsaBodyV3::External(ext) | LsaBodyV3::Nssa(ext)) = l.body else {
+        for ((scope, lsa_key), lsa) in &self.lsdb {
+            let (LsaBodyV3::External(ext) | LsaBodyV3::Nssa(ext)) = lsa.body else {
                 continue;
             };
-            if k.advertising_router == c.router_id
-                || l.header.is_max_age()
+            if lsa_key.advertising_router == config.router_id
+                || lsa.header.is_max_age()
                 || ext.metric >= LS_INFINITY
             {
                 continue;
@@ -129,40 +129,39 @@ impl V3Engine {
             let Some((cost, hops, _)) = areas
                 .iter()
                 .filter(|(a, _)| *scope == Scope::As || *scope == Scope::Area(**a))
-                .filter_map(|(_, p)| p.routers.get(&k.advertising_router))
+                .filter_map(|(_, p)| p.routers.get(&lsa_key.advertising_router))
                 .filter(|r| r.2 & 2 != 0)
                 .min_by_key(|r| r.0)
             else {
                 continue;
             };
-            let (base, via) = if let Some(fa) = ext.forwarding {
-                if fa.is_unspecified() || fa.is_unicast_link_local() {
-                    continue;
-                }
-                if let Some(i) = c
-                    .interfaces
-                    .iter()
-                    .find(|i| i.up && i.ipv6_prefixes.iter().any(|n| n.contains(&fa)))
-                {
-                    (
-                        u32::from(i.cost),
-                        BTreeSet::from([Nexthop {
-                            interface: i.name.clone(),
-                            gateway: Some(fa.into()),
-                        }]),
-                    )
-                } else if let Some((_, path)) = internal
-                    .iter()
-                    .filter(|(n, _)| n.contains(&std::net::IpAddr::V6(fa)))
-                    .max_by_key(|(n, _)| n.prefix_len())
-                {
-                    path.clone()
+            let (base, via) =
+                if let Some(fa) = ext.forwarding {
+                    if fa.is_unspecified() || fa.is_unicast_link_local() {
+                        continue;
+                    }
+                    if let Some(iface) = config.interfaces.iter().find(|iface| {
+                        iface.up && iface.ipv6_prefixes.iter().any(|n| n.contains(&fa))
+                    }) {
+                        (
+                            u32::from(iface.cost),
+                            BTreeSet::from([Nexthop {
+                                interface: iface.name.clone(),
+                                gateway: Some(fa.into()),
+                            }]),
+                        )
+                    } else if let Some((_, path)) = internal
+                        .iter()
+                        .filter(|(n, _)| n.contains(&std::net::IpAddr::V6(fa)))
+                        .max_by_key(|(n, _)| n.prefix_len())
+                    {
+                        path.clone()
+                    } else {
+                        continue;
+                    }
                 } else {
-                    continue;
-                }
-            } else {
-                (*cost, hops.clone())
-            };
+                    (*cost, hops.clone())
+                };
             let metric = if ext.type2 {
                 ext.metric
             } else {

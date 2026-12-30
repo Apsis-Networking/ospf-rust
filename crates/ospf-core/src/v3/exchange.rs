@@ -1,151 +1,139 @@
-//! Database summaries and requests.
+//! Master and slave database description negotiation and MTU-sized summary pages.
 use super::{
-    DbdFlags, DbdV3, EngineConfig, InterfaceConfig, Ipv4Addr, Ipv6Addr, LsaHeaderV3, LsaKeyV3,
-    LsrEntryV3, NeighborState, Ordering, OspfAction, OspfV3Body, OspfV3Packet, V3Engine, v3_header,
+    DbdFlags, DbdV3, EngineConfig, InterfaceConfig, Ipv4Addr, Ipv6Addr, LsaHeaderV3, NeighborState,
+    NeighborV3, Ordering, OspfAction, OspfV3Body, OspfV3Packet, V3Engine,
+    lsdb::scope,
+    transmit::{capacity, send},
 };
+use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Exchange {
+    pub last: Option<OspfV3Packet>,
+    summary: VecDeque<LsaHeaderV3>,
+    previous: Option<DbdV3>,
+    pub retry_at: u64,
+}
+
+impl NeighborV3 {
+    fn page(&mut self, config: &EngineConfig, iface: &InterfaceConfig) -> DbdV3 {
+        let headers = &mut self.exchange.summary;
+        let lsa_headers = headers
+            .drain(..headers.len().min(capacity(iface, 28) / 20))
+            .collect();
+        DbdV3 {
+            options: super::options(config, iface.area),
+            interface_mtu: iface.mtu,
+            dd_seq_number: self.dd_seq,
+            flags: DbdFlags {
+                master: self.is_master,
+                more: !headers.is_empty(),
+                init: false,
+            },
+            lsa_headers,
+        }
+    }
+    fn valid_sequence(&self, dbd: &DbdV3) -> bool {
+        match self.state {
+            NeighborState::ExStart if self.is_master => {
+                !dbd.flags.init && !dbd.flags.master && dbd.dd_seq_number == self.dd_seq
+            }
+            NeighborState::ExStart => {
+                dbd.flags.init && dbd.flags.master && dbd.flags.more && dbd.lsa_headers.is_empty()
+            }
+            NeighborState::Exchange => {
+                !dbd.flags.init
+                    && self.is_master != dbd.flags.master
+                    && dbd.dd_seq_number == self.dd_seq.wrapping_add(u32::from(!self.is_master))
+            }
+            _ => false,
+        }
+    }
+}
+
 impl V3Engine {
     pub(super) fn handle_dbd(
         &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
-        peer_rid: Ipv4Addr,
+        rid: Ipv4Addr,
         src: Ipv6Addr,
         dbd: &DbdV3,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
-        let Some(local_ll) = iface.ipv6_link_local else {
+        let key = (iface.name.clone(), rid);
+        let Some(neighbor) = self.neighbors.get_mut(&key) else {
             return false;
         };
-        let key = (iface.name.clone(), peer_rid);
-        let Some(nbr) = self.neighbors.get_mut(&key) else {
+        if dbd.interface_mtu > iface.mtu
+            || dbd.options & 10 != super::options(config, iface.area) & 10
+        {
             return false;
-        };
-        for hdr in &dbd.lsa_headers {
-            let lsa_key = hdr.key();
-            let Some(scope) = super::lsdb::scope(config, iface, lsa_key) else {
-                continue;
-            };
-            let need = match self.lsdb.get(&(scope, lsa_key)) {
-                None => true,
-                Some(existing) => hdr.cmp_freshness(&existing.header) == Ordering::Greater,
-            };
-            if need && nbr.requested.len() < crate::limits::LSAS {
-                nbr.requested.insert(lsa_key);
-            }
         }
-        if nbr.state == NeighborState::ExStart {
-            nbr.state = NeighborState::Exchange;
-            nbr.is_master = config.router_id > peer_rid;
-            if !nbr.is_master {
-                nbr.dd_seq = dbd.dd_seq_number;
+        if neighbor.exchange.previous.as_ref() == Some(dbd) {
+            if !neighbor.is_master
+                && let Some(last) = &neighbor.exchange.last
+            {
+                send(iface, src, last, actions);
             }
+            return false;
         }
-        if nbr.state == NeighborState::Exchange && !nbr.dbd_sent {
-            nbr.dbd_sent = true;
-            let dd_seq = if nbr.is_master {
-                nbr.dd_seq = nbr.dd_seq.wrapping_add(1);
-                nbr.dd_seq
-            } else {
-                dbd.dd_seq_number
-            };
-            let is_master = nbr.is_master;
-            let headers: Vec<LsaHeaderV3> = self
+        if !neighbor.valid_sequence(dbd) {
+            return false;
+        }
+        if neighbor.state == NeighborState::ExStart {
+            neighbor.exchange.summary = self
                 .lsdb
                 .iter()
-                .filter(|((scope, k), _)| super::lsdb::scope(config, iface, *k) == Some(*scope))
-                .map(|(_, l)| l.header)
-                .collect();
-            let reply = OspfV3Packet {
-                header: v3_header(config.router_id, iface),
-                body: OspfV3Body::Dbd(DbdV3 {
-                    options: super::options(config, iface.area),
-                    interface_mtu: iface.mtu,
-                    flags: DbdFlags {
-                        init: false,
-                        more: false,
-                        master: is_master,
-                    },
-                    dd_seq_number: dd_seq,
-                    lsa_headers: headers,
-                }),
-            };
-            actions.push(OspfAction::SendV3 {
-                iface: iface.name.clone(),
-                src: local_ll,
-                dst: src,
-                bytes: reply.encode(local_ll, src),
-            });
-        }
-        if !dbd.flags.init && !dbd.flags.more {
-            let reqs: Vec<LsrEntryV3> = self
-                .neighbors
-                .get(&key)
-                .map(|n| {
-                    n.requested
-                        .iter()
-                        .map(|k| LsrEntryV3 {
-                            ls_type: k.ls_type,
-                            link_state_id: k.link_state_id,
-                            advertising_router: k.advertising_router,
-                        })
-                        .collect()
+                .filter(|((origin, lsa_key), lsa)| {
+                    scope(config, iface, *lsa_key) == Some(*origin) && !lsa.header.is_max_age()
                 })
-                .unwrap_or_default();
-            if reqs.is_empty() {
-                return self.promote_neighbor_full(config, &key, actions);
-            }
-            if let Some(n) = self.neighbors.get_mut(&key) {
-                n.state = NeighborState::Loading;
-            }
-            let lsr = OspfV3Packet {
-                header: v3_header(config.router_id, iface),
-                body: OspfV3Body::Lsr(reqs),
-            };
-            actions.push(OspfAction::SendV3 {
-                iface: iface.name.clone(),
-                src: local_ll,
-                dst: src,
-                bytes: lsr.encode(local_ll, src),
-            });
+                .map(|(_, lsa)| lsa.header)
+                .collect();
+            neighbor.state = NeighborState::Exchange;
         }
-        false
-    }
-
-    pub(super) fn handle_lsr(
-        &self,
-        config: &EngineConfig,
-        iface: &InterfaceConfig,
-        src: Ipv6Addr,
-        entries: &[LsrEntryV3],
-        actions: &mut Vec<OspfAction>,
-    ) {
-        let Some(local_ll) = iface.ipv6_link_local else {
-            return;
-        };
-        let mut lsas = Vec::new();
-        for e in entries {
-            let key = LsaKeyV3 {
-                ls_type: e.ls_type,
-                link_state_id: e.link_state_id,
-                advertising_router: e.advertising_router,
+        neighbor.exchange.previous = Some(dbd.clone());
+        for header in &dbd.lsa_headers {
+            let lsa_key = header.key();
+            let Some(origin) = scope(config, iface, lsa_key) else {
+                continue;
             };
-            if let Some(scope) = super::lsdb::scope(config, iface, key)
-                && let Some(lsa) = self.lsdb.get(&(scope, key))
+            if neighbor.requested.len() < crate::limits::LSAS
+                && self
+                    .lsdb
+                    .get(&(origin, lsa_key))
+                    .is_none_or(|old| header.cmp_freshness(&old.header) == Ordering::Greater)
             {
-                lsas.push(lsa.clone());
+                neighbor.requested.insert(lsa_key, *header);
             }
         }
-        if !lsas.is_empty() {
-            let lsu = OspfV3Packet {
-                header: v3_header(config.router_id, iface),
-                body: OspfV3Body::Lsu(lsas),
+        // The master waits for the slave to acknowledge its last page.
+        let acknowledged = neighbor.is_master
+            && !dbd.flags.more
+            && neighbor.exchange.last.as_ref().is_some_and(
+                |p| matches!(&p.body,OspfV3Body::Dbd(prev) if !prev.flags.init && !prev.flags.more),
+            );
+        if !acknowledged {
+            neighbor.dd_seq = dbd
+                .dd_seq_number
+                .wrapping_add(u32::from(neighbor.is_master));
+            let page = neighbor.page(config, iface);
+            let more = page.flags.more || dbd.flags.more;
+            let pkt = OspfV3Packet {
+                header: super::v3_header(config.router_id, iface),
+                body: OspfV3Body::Dbd(page),
             };
-            actions.push(OspfAction::SendV3 {
-                iface: iface.name.clone(),
-                src: local_ll,
-                dst: src,
-                bytes: lsu.encode(local_ll, src),
-            });
+            send(iface, src, &pkt, actions);
+            neighbor.exchange.last = Some(pkt);
+            if neighbor.is_master || more {
+                return false;
+            }
         }
+        if neighbor.requested.is_empty() {
+            return self.promote_neighbor_full(config, &key, actions);
+        }
+        neighbor.state = NeighborState::Loading;
+        neighbor.send_requests(config, iface, actions);
+        false
     }
 }

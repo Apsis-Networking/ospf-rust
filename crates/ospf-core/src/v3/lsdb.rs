@@ -70,7 +70,13 @@ impl V3Engine {
         let mut refresh = false;
         self.lsdb.retain(|(scope, _), lsa| {
             if lsa.header.is_max_age() {
-                return false;
+                return self.neighbors.iter().any(|((name, _), n)| {
+                    n.pending.contains_key(&lsa.header.key())
+                        && config.interfaces.iter().any(|i| {
+                            i.name == *name
+                                && self::scope(config, i, lsa.header.key()) == Some(*scope)
+                        })
+                });
             }
             lsa.header.ls_age = lsa.header.ls_age.saturating_add(elapsed).min(MAX_AGE);
             if lsa.header.advertising_router == config.router_id {

@@ -39,8 +39,9 @@ struct NeighborV3 {
     dead_at_ms: u64,
     is_master: bool,
     dd_seq: u32,
-    dbd_sent: bool,
-    requested: BTreeSet<LsaKeyV3>,
+    exchange: exchange::Exchange,
+    pending: BTreeMap<LsaKeyV3, LsaHeaderV3>,
+    requested: BTreeMap<LsaKeyV3, LsaHeaderV3>,
 }
 
 /// Self-contained OSPFv3 protocol state machine.
@@ -137,6 +138,7 @@ impl V3Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
+        self.retry(config, now_ms, actions);
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
@@ -246,7 +248,20 @@ impl V3Engine {
             OspfV3Body::Lsu(lsas) => {
                 self.handle_lsu(config, iface, (peer_rid, src), lsas, now_ms, actions)
             }
-            OspfV3Body::LsAck(_) => false,
+            OspfV3Body::LsAck(headers) => {
+                if let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
+                    for h in headers {
+                        let k = h.key();
+                        if n.pending
+                            .get(&k)
+                            .is_some_and(|sent| h.cmp_freshness(sent) == Ordering::Equal)
+                        {
+                            n.pending.remove(&k);
+                        }
+                    }
+                }
+                false
+            }
         }
     }
 
