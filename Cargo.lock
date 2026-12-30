@@ -621,6 +621,7 @@ dependencies = [
  "ospf-rpc",
  "ospf-wire",
  "rtnetlink",
+ "rustix",
  "serde",
  "serde_json",
  "socket2",

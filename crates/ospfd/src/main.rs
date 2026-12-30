@@ -24,6 +24,7 @@ use ospf_wire::ALL_SPF_ROUTERS_V6;
 use sockets::{Sockets, apply_actions};
 mod access;
 mod control;
+mod privilege;
 use access::prepare_socket_listener;
 #[cfg(test)]
 use control::to_rpc_ok;
@@ -35,6 +36,9 @@ use tracing::{error, info, warn};
 #[derive(Debug, Parser)]
 #[command(name = "ospfd", version, about)]
 struct Cli {
+    /// Switch to this non-root numeric UID:GID after network setup.
+    #[arg(long)]
+    run_as: Option<privilege::Identity>,
     /// Path to YAML or JSON configuration file.
     #[arg(short, long)]
     config: PathBuf,
@@ -121,6 +125,8 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let fib = RtnetlinkFibBackend::new(handle.clone());
 
     let mut sockets = Sockets::bind(&engine_cfg, &file_cfg)?;
+    privilege::drop_privileges(cli.run_as)?;
+    sockets.open_associations(&file_cfg)?;
 
     let listener = prepare_socket_listener(&cli.control_socket)?;
     info!(
@@ -200,6 +206,7 @@ async fn reload_config(
     let file = OspfConfig::from_file(config_path)?;
     let cfg = build_engine_config(&file, &discover_interfaces(handle).await?);
     let mut next = Sockets::bind(&cfg, &file)?;
+    next.open_associations(&file)?;
     for (name, auth) in &mut next.auth {
         if let Some(old) = sockets.auth.get_mut(name)
             && old.id == auth.id
@@ -324,4 +331,10 @@ async fn control_preserves_existing_files() -> Result<()> {
     assert!(prepare_socket_listener(&path).is_err());
     assert_eq!(std::fs::read_to_string(path)?, "keep");
     Ok(())
+}
+
+#[test]
+fn accepts_service_identity() {
+    assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "1001:1001"]).is_ok());
+    assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "0:0"]).is_err());
 }

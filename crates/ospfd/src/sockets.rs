@@ -18,8 +18,18 @@ impl Drop for Sockets {
     }
 }
 impl Sockets {
+    pub(super) fn open_associations(&mut self, file: &OspfConfig) -> Result<()> {
+        for iface in &file.interfaces {
+            if self.v6.contains_key(&iface.name)
+                && let Some(at) = &iface.auth_v3
+            {
+                self.auth
+                    .insert(iface.name.clone(), super::trailer::Association::open(at)?);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn bind(cfg: &EngineConfig, file: &OspfConfig) -> Result<Self> {
-        let mut auth = BTreeMap::new();
         let mut readers = JoinSet::new();
         let (pkt_tx, rx) = mpsc::channel(1024);
         let mut v4_socks = BTreeMap::new();
@@ -67,9 +77,6 @@ impl Sockets {
                     .iter()
                     .find(|f| f.name == iface.name)
                     .ok_or_else(|| anyhow::anyhow!("missing interface policy"))?;
-                if let Some(at) = &policy.auth_v3 {
-                    auth.insert(iface.name.clone(), super::trailer::Association::open(at)?);
-                }
                 let sock = RawOspfV6Socket::bind_with_esp(
                     &iface.name,
                     iface.if_index,
@@ -110,7 +117,7 @@ impl Sockets {
             v6: v6_socks,
             rx,
             readers,
-            auth,
+            auth: BTreeMap::new(),
         })
     }
 }

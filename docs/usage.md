@@ -112,3 +112,13 @@ The control service admits 32 concurrent clients. Each exchange has a
 five-second deadline, requests are limited to 4096 bytes including the
 newline and the CLI accepts responses up to 16 MiB. A failed parse,
 discovery or socket bind during reload keeps the previous configuration.
+
+### Process privileges
+
+After network setup the routing thread clears inheritable capabilities,
+sets no-new-privileges, disables process dumps and retains at most
+`CAP_NET_ADMIN` for routes and XFRM and `CAP_NET_RAW` for interface changes.
+Use `--run-as 1001:1001` to clear supplementary groups and switch to a
+dedicated numeric UID and GID. Without this option the launch UID remains.
+Grant the service account read access to configuration and write access to
+the private control and epoch directories.
