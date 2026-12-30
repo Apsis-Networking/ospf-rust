@@ -25,6 +25,7 @@ impl V3Engine {
             if !iface.up || iface.area != area {
                 continue;
             }
+            let before = links.len();
             if iface.network_type == crate::NetworkType::Broadcast {
                 links.extend(self.transit(config, iface, &mut generated));
             } else {
@@ -48,7 +49,12 @@ impl V3Engine {
                     metric: if iface.passive { 0 } else { iface.cost },
                     address: p.network(),
                 };
-                prefixes.push(entry);
+                if iface.network_type != crate::NetworkType::Broadcast
+                    || before == links.len()
+                    || p.prefix_len() == 128
+                {
+                    prefixes.push(entry);
+                }
                 link_prefixes.push(OspfV3Prefix { metric: 0, ..entry });
             }
             if let Some(ll) = iface.ipv6_link_local

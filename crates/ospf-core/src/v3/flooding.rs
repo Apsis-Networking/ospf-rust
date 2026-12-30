@@ -91,6 +91,11 @@ impl V3Engine {
             for n in self.neighbors.values_mut() {
                 n.helper.cancel();
             }
+            if self.is_designated(&iface.name)
+                && to_flood.iter().any(|(_, l)| l.header.ls_type == 8)
+            {
+                self.refresh_and_flood(config, actions);
+            }
             self.flood(config, &to_flood, Some((&iface.name, peer_rid)), actions);
         }
         let nbr_key = (iface.name.clone(), peer_rid);

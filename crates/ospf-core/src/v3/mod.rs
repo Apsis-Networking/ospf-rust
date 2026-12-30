@@ -7,6 +7,7 @@ mod flooding;
 mod hello;
 mod lsdb;
 mod originate;
+mod prefix;
 mod routes;
 pub mod spf;
 mod transmit;

@@ -107,6 +107,10 @@ impl V3Engine {
             }
             out.push((
                 Scope::Area(iface.area),
+                self.network_prefixes(iface, dr, &routers),
+            ));
+            out.push((
+                Scope::Area(iface.area),
                 LsaV3::new(
                     0,
                     iface.if_index,

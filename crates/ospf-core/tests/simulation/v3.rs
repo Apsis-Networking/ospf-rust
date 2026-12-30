@@ -131,6 +131,9 @@ fn ipv6_broadcast_election_and_transit() -> Result<(), Box<dyn std::error::Error
     let snap = bus.routers["1"].snapshot(bus.now_ms);
     let networks: Vec<_> = snap.lsdb.iter().filter(|l| l.ls_type == 0x2002).collect();
     assert_eq!(networks.len(), 1);
+    assert!(snap.lsdb.iter().any(|e| e.ls_type == 0x2009
+        && e.advertising_router == Ipv4Addr::from(2)
+        && e.link_state_id == "0x00000001"));
     assert_eq!(networks[0].advertising_router, Ipv4Addr::from(2));
     let prefix = "2001:db8::3/128".parse::<IpNet>()?;
     assert!(

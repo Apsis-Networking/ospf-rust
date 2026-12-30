@@ -28,7 +28,7 @@ is present in the daemon.
 | RFC 8405 | IETF SPF delay backoff algorithm | Implemented |
 | RFC 5340 | OSPFv3 IPv6 packet & LSA codecs (0x2001/0x0008/0x2009) | Implemented |
 | RFC 5340 §4 | OSPFv3 LSDB, SPF, and IPv6 FIB installation | Implemented |
-| RFC 5340 §4 | OSPFv3 broadcast/DR/BDR and Network-LSA (0x2002) | Partial |
+| RFC 5340 §4 | OSPFv3 broadcast/DR/BDR and Network-LSA (0x2002) | Implemented |
 | RFC 5340 §4 | OSPFv3 Inter-Area-Prefix (0x2003), Inter-Area-Router (0x2004), AS-External (0x4005), and NSSA (0x2007) LSAs | Implemented |
 | RFC 5340 §4 | OSPFv3 multiple areas, ABR/ASBR behavior, and external redistribution | Partial |
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
@@ -54,7 +54,7 @@ is present in the daemon.
 ## Scope of partial implementations
 
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
-- OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open. Broadcast links elect a DR and BDR by router ID, manage ff02::6 membership and use Network-LSAs for transit SPF. Network-referenced prefix aggregation remains open.
+- OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open.
 - RFC 4552 uses mandatory inbound and outbound XFRM socket policies. Security associations are externally provisioned. Live ESP interoperability remains unverified.
 - RFC 7166 supports one HMAC-SHA-256 association per link, authenticated source addresses, per-type replay checks and persistent transmit epochs. Timed key rollover and multiple simultaneous receive keys remain open.
 - Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.

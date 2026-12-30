@@ -96,7 +96,7 @@ pub(super) fn area_paths(
         }
     }
 
-    let prefixes = prefix_routes(interfaces, prefix_lsas, self_router_id, &dist, &first_hops);
+    let prefixes = prefix_routes(interfaces, prefix_lsas, lsdb, &dist, &first_hops);
     let routers = first_hops
         .into_iter()
         .filter_map(|(id, hops)| {
@@ -115,7 +115,7 @@ pub(super) fn area_paths(
 fn prefix_routes(
     interfaces: &[InterfaceConfig],
     prefix_lsas: Vec<&LsaV3>,
-    self_router_id: Ipv4Addr,
+    db: &BTreeMap<LsaKeyV3, LsaV3>,
     dist: &BTreeMap<Ipv4Addr, u32>,
     first_hops: &BTreeMap<Ipv4Addr, BTreeSet<Nexthop>>,
 ) -> Vec<RouteEntry> {
@@ -130,13 +130,18 @@ fn prefix_routes(
         let LsaBodyV3::IntraAreaPrefix(iap) = &lsa.body else {
             continue;
         };
-        if iap.ref_ls_type != LSA_V3_ROUTER || iap.ref_advertising_router == self_router_id {
+        if iap.ref_advertising_router != lsa.header.advertising_router {
             continue;
         }
-        let Some(&router_cost) = dist.get(&iap.ref_advertising_router) else {
-            continue;
+        let path = match iap.ref_ls_type {
+            LSA_V3_ROUTER => dist
+                .get(&iap.ref_advertising_router)
+                .zip(first_hops.get(&iap.ref_advertising_router))
+                .map(|(cost, hops)| (*cost, hops.clone())),
+            ospf_wire::v3::LSA_V3_NETWORK => super::prefix::transit_cost(iap, db, dist, first_hops),
+            _ => None,
         };
-        let Some(hops) = first_hops.get(&iap.ref_advertising_router) else {
+        let Some((router_cost, hops)) = path else {
             continue;
         };
         for p in &iap.prefixes {
@@ -149,7 +154,7 @@ fn prefix_routes(
                     continue;
                 }
                 let total = router_cost.saturating_add(u32::from(p.metric));
-                insert_route(&mut routes, IpNet::V6(trunc), total, hops);
+                insert_route(&mut routes, IpNet::V6(trunc), total, &hops);
             }
         }
     }
