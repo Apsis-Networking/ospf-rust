@@ -47,7 +47,7 @@ pub enum ConfigNetworkType {
 }
 
 /// OSPFv2 packet authentication configuration (RFC 2328 Appendix D).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ConfigAuth {
     /// `AuType` 0: No authentication.
@@ -65,6 +65,16 @@ pub enum ConfigAuth {
         /// Secret key (1..=16 bytes).
         key: String,
     },
+}
+
+impl std::fmt::Debug for ConfigAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "Null",
+            Self::Simple { .. } => "Simple",
+            Self::Md5 { .. } => "Md5",
+        })
+    }
 }
 
 mod areas;

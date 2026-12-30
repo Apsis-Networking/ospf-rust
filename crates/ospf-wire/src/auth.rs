@@ -11,7 +11,7 @@ pub const AU_TYPE_SIMPLE: u16 = 1;
 pub const AU_TYPE_CRYPTO: u16 = 2;
 
 /// OSPFv2 authentication configuration (RFC 2328 Appendix D).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub enum AuthV2 {
     /// `AuType` 0: No authentication.
     #[default]
@@ -25,6 +25,16 @@ pub enum AuthV2 {
         /// 16-byte secret key (zero-padded per RFC 2328 §D.3).
         key: [u8; 16],
     },
+}
+
+impl std::fmt::Debug for AuthV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "Null",
+            Self::Simple(..) => "Simple",
+            Self::CryptographicMd5 { .. } => "CryptographicMd5",
+        })
+    }
 }
 
 impl AuthV2 {

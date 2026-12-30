@@ -5,7 +5,7 @@ use ospf_wire::AuthV2;
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 /// OSPFv2 authentication configuration (RFC 2328 Appendix D).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AuthConfig {
     /// `AuType` 0: No authentication.
     #[default]
@@ -19,6 +19,16 @@ pub enum AuthConfig {
         /// Secret key (up to 16 bytes).
         key: String,
     },
+}
+
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "Null",
+            Self::Simple(..) => "Simple",
+            Self::Md5 { .. } => "Md5",
+        })
+    }
 }
 
 impl AuthConfig {
@@ -278,4 +288,15 @@ impl Default for EngineConfig {
             connected_v6: Vec::new(),
         }
     }
+}
+
+#[test]
+fn auth_debug_omits_secrets() {
+    let simple = AuthConfig::Simple("password".into());
+    let md5 = AuthConfig::Md5 {
+        key_id: 1,
+        key: "example-key".into(),
+    };
+    assert_eq!(format!("{simple:?}"), "Simple");
+    assert_eq!(format!("{md5:?}"), "Md5");
 }

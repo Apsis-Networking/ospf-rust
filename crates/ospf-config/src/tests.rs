@@ -171,3 +171,16 @@ fn bundled_example_configs_validate() {
         );
     }
 }
+
+#[test]
+fn auth_debug_omits_secrets() {
+    let simple = ConfigAuth::Simple {
+        password: "password".into(),
+    };
+    let md5 = ConfigAuth::Md5 {
+        key_id: 1,
+        key: "example-key".into(),
+    };
+    assert_eq!(format!("{simple:?}"), "Simple");
+    assert_eq!(format!("{md5:?}"), "Md5");
+}

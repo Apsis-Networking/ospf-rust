@@ -48,6 +48,7 @@ is present in the daemon.
 | Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Implemented |
 | Process | Privilege/capability drop after opening raw sockets and netlink | Implemented |
 | Process | Seccomp/sandboxing for the daemon process | Implemented |
+| Configuration | Redaction of authentication secrets in debug output across configuration, core and wire types | Implemented |
 | Resource control | Neighbor/LSDB size limits, packet rate limiting, and SPF churn protection | Implemented |
 | Kernel events | Runtime interface/link-state and address-change monitoring via rtnetlink | Implemented |
 

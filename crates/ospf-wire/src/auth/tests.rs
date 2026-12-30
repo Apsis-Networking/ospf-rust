@@ -73,3 +73,11 @@ fn simple_and_md5_auth_roundtrip_and_reject_tampering() {
     md5_bytes[25] ^= 0x01;
     assert!(decode_authenticated(&md5_bytes, &md5).is_err());
 }
+
+#[test]
+fn auth_debug_omits_secrets() {
+    let simple = AuthV2::simple(b"password");
+    let md5 = AuthV2::md5(1, b"example-key");
+    assert_eq!(format!("{simple:?}"), "Simple");
+    assert_eq!(format!("{md5:?}"), "CryptographicMd5");
+}
