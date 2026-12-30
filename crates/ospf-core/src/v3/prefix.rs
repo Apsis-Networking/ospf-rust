@@ -52,7 +52,7 @@ impl V3Engine {
             0,
             iface.if_index,
             dr,
-            self.self_seq,
+            ospf_wire::INITIAL_SEQUENCE_NUMBER,
             LsaBodyV3::IntraAreaPrefix(IntraAreaPrefixLsaV3 {
                 ref_ls_type: LSA_V3_NETWORK,
                 ref_link_state_id: iface.if_index,

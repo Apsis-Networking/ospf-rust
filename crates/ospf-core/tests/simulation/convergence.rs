@@ -697,3 +697,59 @@ fn v2_packet_size() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn refresh_at_sequence_limit() -> Result {
+    use ospf_core::v2::{lsdb::LsdbV2, originate::originate_base_lsas};
+    let mut db = LsdbV2::default();
+    let a = cfg(1)?;
+    let mut own = originate_base_lsas(&a, &BTreeMap::new(), &BTreeMap::new(), &[], 0, &mut db)
+        .into_iter()
+        .next()
+        .ok_or("no router LSA")?
+        .1;
+    own.header.ls_sequence_number = i32::MAX;
+    own.finalize();
+    db.install(a.area, own, 0);
+    let next = originate_base_lsas(
+        &a,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &[],
+        1_800_000,
+        &mut db,
+    );
+    assert!(
+        next.iter()
+            .any(|(_, l)| l.header.ls_sequence_number == i32::MAX && l.header.is_max_age()),
+        "{next:?}"
+    );
+    db.age_and_maintain(a.router_id, 1, false, |_| true);
+    assert!(
+        originate_base_lsas(
+            &a,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            1_801_000,
+            &mut db
+        )
+        .is_empty()
+    );
+    let outcome = db.age_and_maintain(a.router_id, 1, false, |_| false);
+    assert!(!outcome.to_refresh.is_empty());
+    let restarted = originate_base_lsas(
+        &a,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &[],
+        1_802_000,
+        &mut db,
+    );
+    assert!(
+        restarted
+            .iter()
+            .any(|(_, l)| l.header.ls_sequence_number == ospf_wire::INITIAL_SEQUENCE_NUMBER)
+    );
+    Ok(())
+}

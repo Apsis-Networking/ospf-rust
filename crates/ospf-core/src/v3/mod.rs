@@ -18,13 +18,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ospf_wire::v2::{DbdFlags, LsaV2, RouterLinkType};
+use ospf_wire::ALL_SPF_ROUTERS_V6;
+use ospf_wire::v2::{DbdFlags, RouterLinkType};
 use ospf_wire::v3::{
     DbdV3, HelloV3, IntraAreaPrefixLsaV3, LSA_V3_ROUTER, LinkLsaV3, LsaBodyV3, LsaHeaderV3,
     LsaKeyV3, LsaV3, LsrEntryV3, OspfV3Body, OspfV3Header, OspfV3Packet, OspfV3Prefix,
     RouterLinkV3, RouterLsaV3,
 };
-use ospf_wire::{ALL_SPF_ROUTERS_V6, INITIAL_SEQUENCE_NUMBER};
 
 use crate::events::OspfAction;
 use crate::types::{
@@ -56,7 +56,6 @@ pub(crate) struct V3Engine {
     lans: BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
     neighbors: BTreeMap<(String, Ipv4Addr), NeighborV3>,
     lsdb: BTreeMap<(lsdb::Scope, LsaKeyV3), LsaV3>,
-    self_seq: i32,
 }
 
 impl V3Engine {
@@ -68,7 +67,6 @@ impl V3Engine {
             lans: BTreeMap::new(),
             neighbors: BTreeMap::new(),
             lsdb: BTreeMap::new(),
-            self_seq: INITIAL_SEQUENCE_NUMBER,
         };
         if config.ipv6_enabled {
             let _ = eng.originate_self_lsas(config);

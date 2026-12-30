@@ -173,8 +173,7 @@ fn upsert_summary(
         seq,
         body,
     );
-    lsdb.install(area_id, lsa.clone(), now_ms);
-    Some(lsa)
+    lsdb.originate(area_id, lsa, now_ms)
 }
 
 fn upsert_asbr_summary(
@@ -202,8 +201,7 @@ fn upsert_asbr_summary(
         seq,
         clamped,
     );
-    lsdb.install(area_id, lsa.clone(), now_ms);
-    Some(lsa)
+    lsdb.originate(area_id, lsa, now_ms)
 }
 
 fn apply_area_ranges(

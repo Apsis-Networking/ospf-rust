@@ -51,6 +51,21 @@ impl LsdbV2 {
         }
     }
 
+    /// Flush the last sequence before reusing the initial sequence (RFC 2328 §12.1.6).
+    pub(super) fn originate(&mut self, area: Ipv4Addr, lsa: LsaV2, now_ms: u64) -> Option<LsaV2> {
+        let key = lsa.header.key();
+        if let Some(old) = self.get(area, &key)
+            && old.lsa.header.ls_sequence_number == ospf_wire::MAX_SEQUENCE_NUMBER
+        {
+            if old.lsa.header.is_max_age() {
+                return None;
+            }
+            return self.premature_age(Some(area), &key);
+        }
+        self.install(area, lsa.clone(), now_ms);
+        Some(lsa)
+    }
+
     /// Look up an LSA by scope and key.
     #[must_use]
     pub fn get(&self, area_id: Ipv4Addr, key: &LsaKeyV2) -> Option<&LsdbEntry> {
@@ -197,6 +212,11 @@ fn age_map(
         // RFC 2328 §14.1: Flush MaxAge LSA only when no neighbor is in Exchange/Loading
         // and it is not on any neighbor's Link State Retransmission list.
         if entry.lsa.header.is_max_age() && !has_exchange_or_loading && !is_on_rxmt_list(key) {
+            if key.advertising_router == self_router_id
+                && entry.lsa.header.ls_sequence_number == ospf_wire::MAX_SEQUENCE_NUMBER
+            {
+                outcome.to_refresh.push((area_id, *key));
+            }
             outcome.topology_changed = true;
             return false;
         }

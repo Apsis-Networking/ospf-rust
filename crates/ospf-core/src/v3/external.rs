@@ -70,7 +70,13 @@ impl V3Engine {
                 };
                 (
                     scope,
-                    LsaV3::new(0, id, config.router_id, self.self_seq, body),
+                    LsaV3::new(
+                        0,
+                        id,
+                        config.router_id,
+                        ospf_wire::INITIAL_SEQUENCE_NUMBER,
+                        body,
+                    ),
                 )
             })
             .collect()

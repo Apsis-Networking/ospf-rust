@@ -1,15 +1,14 @@
 //! Local topology origination.
 use super::lsdb::{Scope, Update};
 use super::{
-    EngineConfig, IntraAreaPrefixLsaV3, LSA_V3_ROUTER, LinkLsaV3, LsaBodyV3, LsaV2, LsaV3,
-    NeighborState, OspfV3Prefix, RouterLinkType, RouterLinkV3, RouterLsaV3, V3Engine,
+    EngineConfig, IntraAreaPrefixLsaV3, LSA_V3_ROUTER, LinkLsaV3, LsaBodyV3, LsaV3, NeighborState,
+    OspfV3Prefix, RouterLinkType, RouterLinkV3, RouterLsaV3, V3Engine,
 };
 impl V3Engine {
     pub(super) fn originate_self_lsas(&mut self, config: &EngineConfig) -> Vec<Update> {
         if self.recovering {
             return Vec::new();
         }
-        self.self_seq = LsaV2::next_seq(self.self_seq);
         let mut desired = Vec::new();
         let areas = super::active_areas(config);
         for &area in &areas {
@@ -19,7 +18,7 @@ impl V3Engine {
     }
 
     fn area_lsas(&self, config: &EngineConfig, area: std::net::Ipv4Addr, abr: bool) -> Vec<Update> {
-        let seq = self.self_seq;
+        let seq = ospf_wire::INITIAL_SEQUENCE_NUMBER;
         let mut links = Vec::new();
         let mut prefixes = Vec::new();
         let mut generated = Vec::new();

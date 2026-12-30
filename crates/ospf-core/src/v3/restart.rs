@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Local {
     lsas: Vec<(Scope, Vec<u8>)>,
-    sequence: i32,
     lans: super::BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
 }
 
@@ -57,13 +56,11 @@ impl V3Engine {
             .collect();
         Local {
             lsas,
-            sequence: self.self_seq,
             lans: self.lans.clone(),
         }
     }
 
     pub(crate) fn restore(&mut self, local: Local) -> Result<(), ospf_wire::WireError> {
-        self.self_seq = local.sequence;
         self.lans = local.lans;
         for (scope, bytes) in local.lsas {
             let (lsa, _) = LsaV3::decode(&bytes)?;

@@ -124,8 +124,9 @@ pub fn originate_base_lsas(
                 build_interface_links(config, iface, opts, ifaces, neighbors, lsdb, &mut links)
             {
                 active_net_lsa_ids.insert(net_lsa.header.link_state_id);
-                lsdb.install(area_id, net_lsa.clone(), now_ms);
-                out.push((Some(area_id), net_lsa));
+                if let Some(lsa) = lsdb.originate(area_id, net_lsa, now_ms) {
+                    out.push((Some(area_id), lsa));
+                }
             }
         }
 
@@ -155,8 +156,9 @@ pub fn originate_base_lsas(
             r_seq,
             LsaBodyV2::Router(RouterLsaV2 { flags, links }),
         );
-        lsdb.install(area_id, router_lsa.clone(), now_ms);
-        out.push((Some(area_id), router_lsa));
+        if let Some(lsa) = lsdb.originate(area_id, router_lsa, now_ms) {
+            out.push((Some(area_id), lsa));
+        }
 
         // Prematurely age any stale self-originated Network-LSAs in this area.
         let stale_net_keys: Vec<LsaKeyV2> = lsdb

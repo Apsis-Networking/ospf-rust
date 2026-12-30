@@ -1,7 +1,6 @@
 //! IPv6 border advertisements.
 use super::{
-    EngineConfig, LsaBodyV3, LsaV2, LsaV3, OspfAction, OspfV3Prefix, V3Engine, lsdb::Scope,
-    routes::Areas,
+    EngineConfig, LsaBodyV3, LsaV3, OspfAction, OspfV3Prefix, V3Engine, lsdb::Scope, routes::Areas,
 };
 use crate::AreaType;
 use ipnet::IpNet;
@@ -28,7 +27,6 @@ impl V3Engine {
         inter: &super::routes::Paths,
         actions: &mut Vec<OspfAction>,
     ) {
-        self.self_seq = LsaV2::next_seq(self.self_seq);
         let mut desired = Vec::new();
         if areas.len() > 1 {
             for &target in areas.keys() {
@@ -85,7 +83,7 @@ impl V3Engine {
                                             0,
                                             router.into(),
                                             config.router_id,
-                                            self.self_seq,
+                                            ospf_wire::INITIAL_SEQUENCE_NUMBER,
                                             LsaBodyV3::InterRouter {
                                                 router,
                                                 metric: *cost,
@@ -107,7 +105,7 @@ impl V3Engine {
                                 0,
                                 id,
                                 config.router_id,
-                                self.self_seq,
+                                ospf_wire::INITIAL_SEQUENCE_NUMBER,
                                 LsaBodyV3::InterPrefix { prefix, metric },
                             ),
                         ));

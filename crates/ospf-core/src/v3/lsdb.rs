@@ -36,15 +36,22 @@ impl V3Engine {
     ) -> Vec<Update> {
         let mut keep = BTreeSet::new();
         let mut changes = Vec::new();
-        for (scope, lsa) in desired {
+        for (scope, mut lsa) in desired {
             let key = (scope, lsa.header.key());
             keep.insert(key);
-            if self
-                .lsdb
-                .get(&key)
-                .is_some_and(|old| old.body == lsa.body && old.header.ls_age < LS_REFRESH_TIME)
-            {
-                continue;
+            if let Some(old) = self.lsdb.get_mut(&key) {
+                if old.body == lsa.body && old.header.ls_age < LS_REFRESH_TIME {
+                    continue;
+                }
+                if old.header.ls_sequence_number == ospf_wire::MAX_SEQUENCE_NUMBER {
+                    if !old.header.is_max_age() {
+                        old.header.ls_age = MAX_AGE;
+                        changes.push((scope, old.clone()));
+                    }
+                    continue;
+                }
+                lsa.header.ls_sequence_number = old.header.ls_sequence_number + 1;
+                lsa.finalize();
             }
             self.lsdb.insert(key, lsa.clone());
             changes.push((scope, lsa));
@@ -72,13 +79,20 @@ impl V3Engine {
         let mut refresh = false;
         self.lsdb.retain(|(scope, _), lsa| {
             if lsa.header.is_max_age() {
-                return self.neighbors.iter().any(|((name, _), n)| {
-                    n.pending.contains_key(&lsa.header.key())
+                let pending = self.neighbors.iter().any(|((name, _), n)| {
+                    (matches!(
+                        n.state,
+                        crate::NeighborState::Exchange | crate::NeighborState::Loading
+                    ) || n.pending.contains_key(&lsa.header.key()))
                         && config.interfaces.iter().any(|i| {
                             i.name == *name
                                 && self::scope(config, i, lsa.header.key()) == Some(*scope)
                         })
                 });
+                refresh |= !pending
+                    && lsa.header.advertising_router == config.router_id
+                    && lsa.header.ls_sequence_number == ospf_wire::MAX_SEQUENCE_NUMBER;
+                return pending;
             }
             lsa.header.ls_age = lsa.header.ls_age.saturating_add(elapsed).min(MAX_AGE);
             if lsa.header.advertising_router == config.router_id {
@@ -99,11 +113,12 @@ impl V3Engine {
 impl V3Engine {
     pub(super) fn correct_self_lsa(&mut self, scope: Scope, mut received: LsaV3) -> LsaV3 {
         let key = (scope, received.header.key());
-        self.self_seq = self.self_seq.max(received.header.ls_sequence_number);
-        if let Some(local) = self.lsdb.get(&key).filter(|lsa| !lsa.header.is_max_age()) {
+        let seq = received.header.ls_sequence_number;
+        if seq != ospf_wire::MAX_SEQUENCE_NUMBER
+            && let Some(local) = self.lsdb.get(&key).filter(|lsa| !lsa.header.is_max_age())
+        {
             received = local.clone();
-            self.self_seq = super::LsaV2::next_seq(self.self_seq);
-            received.header.ls_sequence_number = self.self_seq;
+            received.header.ls_sequence_number = seq + 1;
             received.header.ls_age = 0;
             received.finalize();
         } else {
@@ -112,4 +127,30 @@ impl V3Engine {
         self.lsdb.insert(key, received.clone());
         received
     }
+}
+
+#[test]
+fn flush_before_restarting_sequence() {
+    let config = EngineConfig::default();
+    let mut engine = V3Engine::new(&config);
+    let scope = Scope::Area(config.area);
+    let mut lsa = LsaV3::new(
+        0,
+        0,
+        config.router_id,
+        i32::MAX,
+        super::LsaBodyV3::Unknown(vec![]),
+    );
+    lsa.header.ls_type = 0x2001;
+    lsa.finalize();
+    let key = (scope, lsa.header.key());
+    engine.lsdb.insert(key, lsa.clone());
+    let flushed = engine.correct_self_lsa(scope, lsa);
+    assert!(flushed.header.is_max_age());
+    assert_eq!(flushed.header.ls_sequence_number, i32::MAX);
+    assert!(engine.age_lsdb(&config, 1, &mut Vec::new()));
+    assert!(
+        !engine.lsdb.contains_key(&key)
+            || engine.lsdb[&key].header.ls_sequence_number == ospf_wire::INITIAL_SEQUENCE_NUMBER
+    );
 }

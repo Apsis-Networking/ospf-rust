@@ -126,8 +126,9 @@ pub(super) fn sync_externals(
         );
         lsa.header.ls_type = key.ls_type;
         lsa.finalize();
-        lsdb.install(area, lsa.clone(), now_ms);
-        out.push((scope, lsa));
+        if let Some(lsa) = lsdb.originate(area, lsa, now_ms) {
+            out.push((scope, lsa));
+        }
     }
 }
 

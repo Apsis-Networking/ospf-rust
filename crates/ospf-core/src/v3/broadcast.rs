@@ -115,7 +115,7 @@ impl V3Engine {
                     0,
                     iface.if_index,
                     dr,
-                    self.self_seq,
+                    ospf_wire::INITIAL_SEQUENCE_NUMBER,
                     LsaBodyV3::Network {
                         options: super::options(config, iface.area),
                         routers,
