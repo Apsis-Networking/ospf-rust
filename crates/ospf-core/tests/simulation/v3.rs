@@ -140,3 +140,27 @@ fn ipv6_broadcast_election_and_transit() -> Result<(), Box<dyn std::error::Error
     );
     Ok(())
 }
+
+#[test]
+fn address_change_invalidates_old_adjacency() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = chain(NetworkType::PointToPoint, AreaType::Normal)?;
+    let engine = bus.routers.get_mut("1").ok_or("missing first router")?;
+    let mut config = engine.config().clone();
+    config.interfaces[1].ipv6_link_local = Some("fe80::100".parse()?);
+    engine.handle_event(ospf_core::OspfEvent::ConfigUpdated {
+        config,
+        now_ms: bus.now_ms,
+    });
+    assert!(engine.snapshot(bus.now_ms).neighbors.is_empty());
+    for _ in 0..50 {
+        bus.step(100);
+    }
+    assert!(
+        bus.routers["1"]
+            .snapshot(bus.now_ms)
+            .neighbors
+            .iter()
+            .any(|n| n.state == ospf_core::NeighborState::Full)
+    );
+    Ok(())
+}

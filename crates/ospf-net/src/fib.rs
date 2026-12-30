@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use netlink_packet_route::address::AddressAttribute;
+use netlink_packet_route::address::{AddressAttribute, AddressHeaderFlags};
 use netlink_packet_route::link::{LinkAttribute, LinkFlags};
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteMessage, RouteNextHop, RouteProtocol,
@@ -292,7 +292,10 @@ pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>
         })?
     {
         let idx = link.header.index;
-        let up = link.header.flags.contains(LinkFlags::Up);
+        let up = link
+            .header
+            .flags
+            .contains(LinkFlags::Up | LinkFlags::Running);
         let mut name = String::new();
         let mut mtu: u16 = 1500;
         for attr in link.attributes {
@@ -327,6 +330,13 @@ pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>
             source,
         })?
     {
+        if addr
+            .header
+            .flags
+            .intersects(AddressHeaderFlags::Tentative | AddressHeaderFlags::Dadfailed)
+        {
+            continue;
+        }
         let idx = addr.header.index;
         let prefix_len = addr.header.prefix_len;
         let Some(entry) = by_idx.get_mut(&idx) else {

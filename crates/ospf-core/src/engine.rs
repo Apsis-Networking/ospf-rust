@@ -245,6 +245,25 @@ impl OspfEngine {
             .filter(|i| i.up && !i.passive)
             .map(|i| i.name.clone())
             .collect();
+        for old in &self.config.interfaces {
+            let next = new_config.interfaces.iter().find(|i| i.name == old.name);
+            if next.is_none_or(|i| {
+                i.up != old.up
+                    || i.passive != old.passive
+                    || i.if_index != old.if_index
+                    || i.network_type != old.network_type
+                    || i.area != old.area
+                    || i.ipv4 != old.ipv4
+                    || i.ipv6_link_local != old.ipv6_link_local
+            }) {
+                self.v2.on_link_down(&old.name, &mut Vec::new());
+                self.v3.on_link_down(&old.name);
+                self.next_hello_ms.remove(&old.name);
+                if let Some(i) = next.filter(|i| i.up) {
+                    self.v2.on_link_up(i, now_ms);
+                }
+            }
+        }
         self.v2.on_config_updated(&new_config, now_ms);
         if self.config.router_id != new_config.router_id
             || self.config.ipv6_enabled != new_config.ipv6_enabled
@@ -261,6 +280,25 @@ impl OspfEngine {
         self.v3.retain_interfaces(&valid_ifaces);
         self.spf_delay.update_config(new_config.spf_delay);
         self.config = new_config;
+        for i in &self.config.interfaces {
+            if self
+                .v2
+                .ifaces
+                .get(&i.name)
+                .is_some_and(crate::v2::interface::InterfaceRuntime::is_dr_or_bdr)
+            {
+                actions.push(OspfAction::SetAllDRoutersV2 {
+                    iface: i.name.clone(),
+                    join: true,
+                });
+            }
+            if self.v3.is_designated(&i.name) {
+                actions.push(OspfAction::SetAllDRoutersV3 {
+                    iface: i.name.clone(),
+                    join: true,
+                });
+            }
+        }
 
         self.v2.refresh_and_flood(&self.config, now_ms, actions);
         self.v3.refresh_and_flood(&self.config, actions);

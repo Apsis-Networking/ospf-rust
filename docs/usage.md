@@ -136,3 +136,10 @@ neighbors and stops accepting new remote LSA keys at 16,384 database
 entries. Existing keys may still refresh or flush. The SPF scheduler
 coalesces events and spaces runs at least 50 ms apart. Plan capacity below
 these limits because dropped packets and advertisements can delay convergence.
+
+### Interface monitoring
+
+The daemon subscribes to rtnetlink link and IPv4/IPv6 address notifications
+before discovery. It coalesces changes on the routing tick and reconciles
+every 30 seconds. Kernel changes use the active configuration. Only SIGHUP
+and the reload command read new configuration from disk.

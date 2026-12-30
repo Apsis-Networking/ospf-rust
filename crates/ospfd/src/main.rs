@@ -26,6 +26,7 @@ mod access;
 mod control;
 mod privilege;
 mod rate;
+mod reconfigure;
 mod sandbox;
 use access::prepare_socket_listener;
 #[cfg(test)]
@@ -118,8 +119,8 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let file_cfg = OspfConfig::from_file(&cli.config)
         .with_context(|| format!("load config {}", cli.config.display()))?;
 
-    let (conn, handle, _) = rtnetlink::new_connection().context("open rtnetlink connection")?;
-    tokio::spawn(conn);
+    let (handle, mut changes) =
+        ospf_net::monitor::watch_interfaces().context("open rtnetlink connection")?;
 
     let kernel_ifaces = discover_interfaces(&handle).await?;
     let engine_cfg = build_engine_config(&file_cfg, &kernel_ifaces);
@@ -130,6 +131,13 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     privilege::drop_privileges(cli.run_as)?;
     sockets.open_associations(&file_cfg)?;
 
+    let mut active = reconfigure::Active {
+        file: file_cfg,
+        handle,
+    };
+    let mut pending = false;
+    let mut check = tokio::time::interval(Duration::from_secs(30));
+    check.tick().await;
     let listener = prepare_socket_listener(&cli.control_socket)?;
     sandbox::install()?;
     info!(
@@ -148,7 +156,10 @@ async fn run_daemon(cli: Cli) -> Result<()> {
 
     loop {
         tokio::select! {
+            Some(())=changes.recv()=>{pending=true;}
+            _=check.tick()=>{pending=true;}
             _ = tick.tick() => {
+                if std::mem::take(&mut pending) && let Err(err)=active.refresh(None,&mut engine,&mut sockets,&fib,now_ms()).await{warn!(%err,"interface refresh failed");}
                 let actions = engine.handle_event(OspfEvent::Tick { now_ms: now_ms() });
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
@@ -173,13 +184,13 @@ async fn run_daemon(cli: Cli) -> Result<()> {
             Some((req,reply))=requests.recv()=>{
                 if reply.is_closed(){continue;}
                 let response=if req==RpcRequest::Reload{
-                    control::reload_response(reload_config(&cli.config,&handle,&mut engine,&mut sockets,&fib,now_ms()).await)
+                    control::reload_response(active.refresh(Some(&cli.config),&mut engine,&mut sockets,&fib,now_ms()).await)
                 }else{control::query(&req,&engine,now_ms())};
                 let _=reply.send(response);
             }
             _ = sighup.recv() => {
                 info!("received SIGHUP, reloading configuration");
-                if let Err(err)=reload_config(&cli.config, &handle, &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
+                if let Err(err)=active.refresh(Some(&cli.config), &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
             }
             _ = sigterm.recv() => {
                 info!("received SIGTERM, shutting down");
@@ -200,146 +211,5 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-async fn reload_config(
-    config_path: &Path,
-    handle: &rtnetlink::Handle,
-    engine: &mut OspfEngine,
-    sockets: &mut Sockets,
-    fib: &dyn FibBackend,
-    ts_ms: u64,
-) -> Result<()> {
-    let file = OspfConfig::from_file(config_path)?;
-    let cfg = build_engine_config(&file, &discover_interfaces(handle).await?);
-    let mut next = Sockets::bind(&cfg, &file)?;
-    next.open_associations(&file)?;
-    for (name, auth) in &mut next.auth {
-        if let Some(old) = sockets.auth.get_mut(name)
-            && old.id == auth.id
-        {
-            auth.received = std::mem::take(&mut old.received);
-        }
-    }
-    *sockets = next;
-    let actions = engine.handle_event(OspfEvent::ConfigUpdated {
-        config: cfg,
-        now_ms: ts_ms,
-    });
-    apply_actions(actions, engine.config(), sockets, fib).await;
-    info!("configuration reloaded");
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_engine_config_merges_kernel_interfaces() {
-        let cfg = OspfConfig::from_yaml_str(
-            "router_id: 10.255.0.1\nipv6: true\ninterfaces:\n  - name: lo\n    passive: true\n  - name: eth0\n    cost: 15\n",
-        );
-        assert!(cfg.is_ok());
-        let Ok(cfg) = cfg else { return };
-        let k_ifaces = vec![
-            KernelInterface {
-                name: "lo".to_string(),
-                if_index: 1,
-                mtu: 65535,
-                up: true,
-                ipv4: ipnet::Ipv4Net::new(Ipv4Addr::new(10, 255, 0, 1), 32).ok(),
-                ipv6_link_local: None,
-                ipv6_prefixes: vec![],
-            },
-            KernelInterface {
-                name: "eth0".to_string(),
-                if_index: 2,
-                mtu: 1500,
-                up: true,
-                ipv4: ipnet::Ipv4Net::new(Ipv4Addr::new(10, 0, 1, 1), 30).ok(),
-                ipv6_link_local: Some(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
-                ipv6_prefixes: vec![],
-            },
-        ];
-        let eng = build_engine_config(&cfg, &k_ifaces);
-        assert_eq!(eng.interfaces.len(), 2);
-        assert_eq!(eng.interfaces[1].if_index, 2);
-        assert_eq!(eng.interfaces[1].cost, 15);
-        assert!(matches!(to_rpc_ok(&eng.router_id), RpcResponse::Ok { .. }));
-    }
-
-    #[test]
-    fn cli_parses_flags() {
-        let cli = Cli::try_parse_from([
-            "ospfd",
-            "--config",
-            "/tmp/ospf.yaml",
-            "--control-socket",
-            "/tmp/ospf.sock",
-            "--netns",
-            "sat-1",
-            "--log-format",
-            "json",
-        ]);
-        assert!(cli.is_ok());
-    }
-
-    #[tokio::test]
-    async fn apply_actions_and_prepare_socket_listener_work() {
-        let fib = ospf_net::FakeFibBackend::new();
-        let Ok(cfg) = OspfConfig::from_yaml_str(
-            "router_id: 1.1.1.1\ninterfaces: [{name: lo, passive: true}]",
-        ) else {
-            return;
-        };
-        let Ok(mut sockets) = Sockets::bind(&EngineConfig::default(), &cfg) else {
-            return;
-        };
-        let p = ipnet::IpNet::V4(
-            ipnet::Ipv4Net::new(Ipv4Addr::new(10, 9, 0, 0), 24).unwrap_or_default(),
-        );
-        let actions = vec![
-            OspfAction::SendV2 {
-                iface: "eth0".to_string(),
-                dst: Ipv4Addr::new(224, 0, 0, 5),
-                bytes: vec![],
-            },
-            OspfAction::SendV3 {
-                iface: "eth0".to_string(),
-                src: Ipv6Addr::LOCALHOST,
-                dst: ALL_SPF_ROUTERS_V6,
-                bytes: vec![],
-            },
-            OspfAction::Fib(vec![ospf_core::FibUpdate::Install(ospf_core::RouteEntry {
-                prefix: p,
-                nexthops: vec![],
-                metric: 10,
-            })]),
-        ];
-        apply_actions(actions, &EngineConfig::default(), &mut sockets, &fib).await;
-        assert_eq!(fib.snapshot().len(), 1);
-
-        let dir = tempfile::tempdir();
-        assert!(dir.is_ok());
-        if let Ok(d) = dir {
-            let sock = d.path().join("sub").join("ospfd.sock");
-            assert!(prepare_socket_listener(&sock).is_ok());
-            assert!(prepare_socket_listener(&sock).is_ok());
-        }
-    }
-}
-
-#[tokio::test]
-async fn control_preserves_existing_files() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("socket");
-    std::fs::write(&path, "keep")?;
-    assert!(prepare_socket_listener(&path).is_err());
-    assert_eq!(std::fs::read_to_string(path)?, "keep");
-    Ok(())
-}
-
-#[test]
-fn accepts_service_identity() {
-    assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "1001:1001"]).is_ok());
-    assert!(Cli::try_parse_from(["ospfd", "-c", "file", "--run-as", "0:0"]).is_err());
-}
+mod tests;

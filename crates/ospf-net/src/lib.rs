@@ -3,6 +3,7 @@
 pub mod error;
 pub mod fib;
 mod ipsec;
+pub mod monitor;
 pub mod transport;
 
 pub use error::NetError;

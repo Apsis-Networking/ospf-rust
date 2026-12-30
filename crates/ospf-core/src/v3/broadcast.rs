@@ -10,6 +10,12 @@ use crate::{
 };
 
 impl V3Engine {
+    pub(crate) fn is_designated(&self, name: &str) -> bool {
+        self.lans
+            .get(name)
+            .is_some_and(InterfaceRuntime::is_dr_or_bdr)
+    }
+
     pub(super) fn elect(
         &mut self,
         c: &EngineConfig,

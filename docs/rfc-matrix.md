@@ -49,7 +49,7 @@ is present in the daemon.
 | Process | Privilege/capability drop after opening raw sockets and netlink | Implemented |
 | Process | Seccomp/sandboxing for the daemon process | Implemented |
 | Resource control | Neighbor/LSDB size limits, packet rate limiting, and SPF churn protection | Implemented |
-| Kernel events | Runtime interface/link-state and address-change monitoring via rtnetlink | Unimplemented |
+| Kernel events | Runtime interface/link-state and address-change monitoring via rtnetlink | Implemented |
 
 ## Scope of partial implementations
 
