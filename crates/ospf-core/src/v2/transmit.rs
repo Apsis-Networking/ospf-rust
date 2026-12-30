@@ -1,8 +1,8 @@
 //! Packet transmission and retransmission timers.
 use super::{
     BTreeMap, EngineConfig, InterfaceConfig, Ipv4Addr, LS_TYPE_AS_EXTERNAL, LsaV2, NeighborState,
-    OspfAction, OspfV2Body, OspfV2Packet, V2Engine, VLINK_IFACE_PREFIX, collect_active_vlinks,
-    encode_authenticated, flood_scoped, originate_base_lsas, v2_header,
+    OspfAction, OspfV2Body, OspfV2Packet, V2Engine, collect_active_vlinks, encode_authenticated,
+    flood_scoped, originate_base_lsas, v2_header,
 };
 impl V2Engine {
     pub(super) fn process_retransmissions(
@@ -139,7 +139,7 @@ impl V2Engine {
         pkt: &OspfV2Packet,
         actions: &mut Vec<OspfAction>,
     ) {
-        if iface.name.starts_with(VLINK_IFACE_PREFIX) {
+        if self.vlinks.iter().any(|vl| vl.iface_name == iface.name) {
             if let Some(vl) = self.vlinks.iter_mut().find(|v| v.iface_name == iface.name)
                 && let Some(phys) = vl.local_iface.clone()
             {

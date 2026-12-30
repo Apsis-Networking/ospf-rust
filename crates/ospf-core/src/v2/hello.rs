@@ -2,7 +2,7 @@
 use super::{
     ALL_SPF_ROUTERS_V4, BTreeSet, ElectionCandidate, EngineConfig, HelloV2, InterfaceConfig,
     InterfaceState, Ipv4Addr, NeighborEvent, NeighborState, NeighborV2, NetworkType, OPT_E,
-    OspfAction, OspfV2Body, OspfV2Packet, V2Engine, VLINK_IFACE_PREFIX, area_options, elect_dr_bdr,
+    OspfAction, OspfV2Body, OspfV2Packet, V2Engine, area_options, elect_dr_bdr,
     should_form_adjacency, v2_header,
 };
 impl V2Engine {
@@ -12,7 +12,7 @@ impl V2Engine {
         iface: &InterfaceConfig,
         actions: &mut Vec<OspfAction>,
     ) {
-        if iface.name.starts_with(VLINK_IFACE_PREFIX) {
+        if self.vlinks.iter().any(|vl| vl.iface_name == iface.name) {
             if let Some(vl) = self.vlinks.iter_mut().find(|v| v.iface_name == iface.name) {
                 vl.emit_hello(config.router_id, &self.neighbors, actions);
             }

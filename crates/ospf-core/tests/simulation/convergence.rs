@@ -117,3 +117,13 @@ fn stale_deadline_on_spf_trigger() {
     delay.trigger(2001);
     assert!(delay.poll(2051));
 }
+
+#[test]
+fn physical_name() -> Result {
+    let mut a = cfg(1)?;
+    a.ipv6_enabled = false;
+    a.interfaces[0].name = "vlink-east".to_owned();
+    let mut e = OspfEngine::new(a);
+    assert!(!e.handle_event(OspfEvent::Tick { now_ms: 100 }).is_empty());
+    Ok(())
+}

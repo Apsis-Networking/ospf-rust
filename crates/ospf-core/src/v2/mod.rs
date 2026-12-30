@@ -40,9 +40,7 @@ use crate::v2::interface::{
 use crate::v2::lsdb::LsdbV2;
 use crate::v2::neighbor::{NeighborEvent, NeighborV2};
 use crate::v2::originate::originate_base_lsas;
-use crate::v2::virtual_link::{
-    VLINK_IFACE_PREFIX, VirtualLinkRuntime, collect_active_vlinks, sync_virtual_links,
-};
+use crate::v2::virtual_link::{VirtualLinkRuntime, collect_active_vlinks, sync_virtual_links};
 
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
@@ -156,7 +154,7 @@ impl V2Engine {
             .map(|i| i.name.clone())
             .collect();
         self.neighbors.retain(|(iface, _), _| {
-            valid_ifaces.contains(iface) || iface.starts_with(VLINK_IFACE_PREFIX)
+            valid_ifaces.contains(iface) || self.vlinks.iter().any(|vl| &vl.iface_name == iface)
         });
         sync_virtual_links(config, &mut self.vlinks, &mut self.neighbors);
         self.ifaces
