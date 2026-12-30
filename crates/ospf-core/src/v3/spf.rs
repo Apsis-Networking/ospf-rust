@@ -1,0 +1,127 @@
+//! OSPFv3 (RFC 5340) Dijkstra SPF computation.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use ipnet::{IpNet, Ipv6Net};
+use ospf_wire::v2::RouterLinkType;
+use ospf_wire::v3::{LSA_V3_ROUTER, LsaBodyV3, LsaKeyV3, LsaV3};
+
+use crate::rib::{finalize_routes, insert_route, relax_vertex};
+use crate::types::{InterfaceConfig, Nexthop, RouteEntry};
+
+/// Compute the OSPFv3 IPv6 RIB from the current OSPFv3 LSDB using Dijkstra with ECMP.
+#[must_use]
+pub fn compute_spf_v3(
+    self_router_id: Ipv4Addr,
+    lsdb: &BTreeMap<LsaKeyV3, LsaV3>,
+    interfaces: &[InterfaceConfig],
+    peer_ll: &BTreeMap<(String, Ipv4Addr), Ipv6Addr>,
+) -> Vec<RouteEntry> {
+    let mut dist: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
+    let mut first_hops: BTreeMap<Ipv4Addr, BTreeSet<Nexthop>> = BTreeMap::new();
+    let mut heap: BinaryHeap<Reverse<(u32, Ipv4Addr)>> = BinaryHeap::new();
+
+    let mut router_lsas: BTreeMap<Ipv4Addr, &LsaV3> = BTreeMap::new();
+    let mut prefix_lsas: Vec<&LsaV3> = Vec::new();
+    for lsa in lsdb.values() {
+        if lsa.header.is_max_age() {
+            continue;
+        }
+        match &lsa.body {
+            LsaBodyV3::Router(_) => {
+                router_lsas.insert(lsa.header.advertising_router, lsa);
+            }
+            LsaBodyV3::IntraAreaPrefix(_) => prefix_lsas.push(lsa),
+            LsaBodyV3::Link(_) | LsaBodyV3::Unknown(_) => {}
+        }
+    }
+
+    dist.insert(self_router_id, 0);
+    heap.push(Reverse((0, self_router_id)));
+
+    while let Some(Reverse((cost, u))) = heap.pop() {
+        if dist.get(&u).is_some_and(|&best| cost > best) {
+            continue;
+        }
+        let u_hops = first_hops.get(&u).cloned().unwrap_or_default();
+        let Some(lsa) = router_lsas.get(&u) else {
+            continue;
+        };
+        let LsaBodyV3::Router(rlsa) = &lsa.body else {
+            continue;
+        };
+        for link in &rlsa.links {
+            if link.link_type != RouterLinkType::PointToPoint {
+                continue;
+            }
+            let nbr = link.neighbor_router_id;
+            let back_ok = router_lsas.get(&nbr).is_some_and(|nlsa| {
+                matches!(&nlsa.body, LsaBodyV3::Router(nr) if nr.links.iter().any(|nl| {
+                    nl.link_type == RouterLinkType::PointToPoint && nl.neighbor_router_id == u
+                }))
+            });
+            if !back_ok {
+                continue;
+            }
+            let next_cost = cost.saturating_add(u32::from(link.metric));
+            let hops = if u == self_router_id {
+                let mut set = BTreeSet::new();
+                for iface in interfaces {
+                    if iface.up && iface.if_index == link.interface_id {
+                        let gw = peer_ll
+                            .get(&(iface.name.clone(), nbr))
+                            .copied()
+                            .map(IpAddr::V6);
+                        set.insert(Nexthop {
+                            interface: iface.name.clone(),
+                            gateway: gw,
+                        });
+                    }
+                }
+                set
+            } else {
+                u_hops.clone()
+            };
+            if hops.is_empty() {
+                continue;
+            }
+            relax_vertex(nbr, next_cost, hops, &mut dist, &mut first_hops, &mut heap);
+        }
+    }
+
+    let local_prefixes: BTreeSet<Ipv6Net> = interfaces
+        .iter()
+        .filter(|i| i.up)
+        .flat_map(|i| i.ipv6_prefixes.iter().map(Ipv6Net::trunc))
+        .collect();
+
+    let mut routes: BTreeMap<IpNet, (u32, BTreeSet<Nexthop>)> = BTreeMap::new();
+    for lsa in prefix_lsas {
+        let LsaBodyV3::IntraAreaPrefix(iap) = &lsa.body else {
+            continue;
+        };
+        if iap.ref_ls_type != LSA_V3_ROUTER || iap.ref_advertising_router == self_router_id {
+            continue;
+        }
+        let Some(&router_cost) = dist.get(&iap.ref_advertising_router) else {
+            continue;
+        };
+        let Some(hops) = first_hops.get(&iap.ref_advertising_router) else {
+            continue;
+        };
+        for p in &iap.prefixes {
+            if let Ok(net) = Ipv6Net::new(p.address, p.prefix_len) {
+                let trunc = net.trunc();
+                if local_prefixes.contains(&trunc) {
+                    continue;
+                }
+                let total = router_cost.saturating_add(u32::from(p.metric));
+                insert_route(&mut routes, IpNet::V6(trunc), total, hops);
+            }
+        }
+    }
+
+    finalize_routes(routes)
+}

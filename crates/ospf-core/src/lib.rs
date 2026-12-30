@@ -1,12 +1,20 @@
 //! Sans-I/O OSPFv2/OSPFv3 protocol engine: FSMs, LSDB, flooding, SPF, and RIB diffing.
 
 pub mod engine;
-pub mod spf;
+pub mod events;
+pub mod rib;
+pub mod spf_delay;
 pub mod types;
+pub mod v2;
+pub mod v3;
 
-pub use engine::{OspfAction, OspfEngine, OspfEvent};
-pub use spf::{SpfDelay, compute_spf_v2, compute_spf_v3, diff_rib};
+pub use engine::OspfEngine;
+pub use events::{OspfAction, OspfEvent};
+pub use rib::diff_rib;
+pub use spf_delay::SpfDelay;
 pub use types::{
     EngineConfig, EngineSnapshot, FibUpdate, InterfaceConfig, LsdbEntrySnapshot, NeighborSnapshot,
     NeighborState, NetworkType, Nexthop, RouteEntry, SpfDelayConfig,
 };
+pub use v2::spf::compute_spf_v2;
+pub use v3::spf::compute_spf_v3;
