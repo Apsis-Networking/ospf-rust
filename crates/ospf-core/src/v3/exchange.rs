@@ -56,11 +56,12 @@ impl V3Engine {
         &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
-        rid: Ipv4Addr,
-        src: Ipv6Addr,
+        peer: (Ipv4Addr, Ipv6Addr),
+        now_ms: u64,
         dbd: &DbdV3,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
+        let (rid, src) = peer;
         let key = (iface.name.clone(), rid);
         let Some(neighbor) = self.neighbors.get_mut(&key) else {
             return false;
@@ -79,7 +80,10 @@ impl V3Engine {
             return false;
         }
         if !neighbor.valid_sequence(dbd) {
-            return false;
+            if neighbor.state == NeighborState::ExStart {
+                return false;
+            }
+            return self.reset_exchange(config, iface, rid, now_ms, actions);
         }
         if neighbor.state == NeighborState::ExStart {
             neighbor.exchange.summary = self
@@ -135,5 +139,26 @@ impl V3Engine {
         neighbor.state = NeighborState::Loading;
         neighbor.send_requests(config, iface, actions);
         false
+    }
+}
+
+impl V3Engine {
+    pub(super) fn reset_exchange(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        rid: Ipv4Addr,
+        now_ms: u64,
+        actions: &mut Vec<OspfAction>,
+    ) -> bool {
+        let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), rid)) else {
+            return false;
+        };
+        let changed = n.state == NeighborState::Full;
+        n.begin_exchange(config, iface, now_ms, actions);
+        if changed {
+            self.refresh_and_flood(config, actions);
+        }
+        changed
     }
 }

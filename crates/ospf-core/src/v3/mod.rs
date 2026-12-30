@@ -260,7 +260,9 @@ impl V3Engine {
             OspfV3Body::Hello(h) => {
                 self.handle_hello(config, iface, peer_rid, src, &h, now_ms, actions)
             }
-            OspfV3Body::Dbd(d) => self.handle_dbd(config, iface, peer_rid, src, &d, actions),
+            OspfV3Body::Dbd(d) => {
+                self.handle_dbd(config, iface, (peer_rid, src), now_ms, &d, actions)
+            }
             OspfV3Body::Lsr(e) => {
                 self.handle_lsr(config, iface, src, &e, actions);
                 false

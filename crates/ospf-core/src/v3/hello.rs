@@ -21,7 +21,7 @@ impl V3Engine {
         {
             return false;
         }
-        let Some(local_ll) = iface.ipv6_link_local else {
+        if iface.ipv6_link_local.is_none() {
             return false;
         };
         let dead_at = now_ms.saturating_add(u64::from(hello.dead_interval) * 1000);
@@ -101,19 +101,7 @@ impl V3Engine {
             return changed;
         }
         if entry.state < NeighborState::ExStart {
-            entry.state = NeighborState::ExStart;
-            entry.is_master = config.router_id > peer_rid;
-            let dd_seq = entry.dd_seq;
-            let dbd = initial_dbd(config, iface, dd_seq);
-            entry.exchange.last = Some(dbd.clone());
-            entry.exchange.retry_at =
-                now_ms.saturating_add(u64::from(iface.retransmit_interval) * 1000);
-            actions.push(OspfAction::SendV3 {
-                iface: iface.name.clone(),
-                src: local_ll,
-                dst: src,
-                bytes: dbd.encode(local_ll, src),
-            });
+            entry.begin_exchange(config, iface, now_ms, actions);
         }
         false
     }
@@ -133,5 +121,26 @@ fn initial_dbd(config: &EngineConfig, iface: &InterfaceConfig, dd_seq: u32) -> O
             dd_seq_number: dd_seq,
             lsa_headers: Vec::new(),
         }),
+    }
+}
+
+impl NeighborV3 {
+    pub(super) fn begin_exchange(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        now_ms: u64,
+        actions: &mut Vec<OspfAction>,
+    ) {
+        self.requested.clear();
+        self.pending.clear();
+        self.state = NeighborState::ExStart;
+        self.is_master = config.router_id > self.router_id;
+        self.dd_seq = self.dd_seq.wrapping_add(1);
+        let packet = initial_dbd(config, iface, self.dd_seq);
+        super::transmit::send(iface, self.src_ip, &packet, actions);
+        self.exchange = super::exchange::Exchange::default();
+        self.exchange.last = Some(packet);
+        self.exchange.retry_at = now_ms.saturating_add(u64::from(iface.retransmit_interval) * 1000);
     }
 }

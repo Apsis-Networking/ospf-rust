@@ -493,3 +493,22 @@ fn v2_replies_to_older_lsa_with_newer_copy() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn first_v3_hello_lost_on_restart() -> Result {
+    let mut bus = pair(cfg(1)?, cfg(2)?);
+    let peers = bus.routers["b"].snapshot(0).neighbors;
+    assert!(peers.iter().all(|n| n.state == NeighborState::Full));
+    bus.add_router("a", cfg(1)?);
+    bus.dropped.push_back(1);
+    advance(&mut bus, 30);
+    assert!(bus.dropped.is_empty());
+    assert_eq!(bus.routers["a"].snapshot(0).neighbors.len(), 2);
+    let a = bus.routers["a"].snapshot(bus.now_ms).neighbors;
+    let b = bus.routers["b"].snapshot(bus.now_ms).neighbors;
+    assert!(
+        a.iter().chain(&b).all(|n| n.state == NeighborState::Full),
+        "{a:?} {b:?}"
+    );
+    Ok(())
+}
