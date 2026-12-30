@@ -31,19 +31,23 @@ impl V2Engine {
             if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
                 continue;
             }
-            let due = self
-                .ifaces
-                .get(&iface.name)
-                .map_or(0, |rt| rt.next_hello_ms);
-            if now_ms >= due {
-                self.emit_hello(config, iface, actions);
-                let interval_ms = u64::from(iface.hello_interval).max(1) * 1000;
-                if let Some(rt) = self.ifaces.get_mut(&iface.name) {
-                    rt.next_hello_ms = now_ms.saturating_add(interval_ms);
-                }
+            let Some(rt) = self.ifaces.get_mut(&iface.name) else {
+                continue;
+            };
+            let regular = now_ms >= rt.next_hello_ms;
+            let polling = iface.network_type == NetworkType::Nbma && now_ms >= rt.next_poll_ms;
+            if polling {
+                rt.next_poll_ms =
+                    now_ms.saturating_add(u64::from(iface.poll_interval.max(1)) * 1000);
+            }
+            if regular {
+                rt.next_hello_ms =
+                    now_ms.saturating_add(u64::from(iface.hello_interval.max(1)) * 1000);
+            }
+            if regular || polling {
+                self.emit_hello(config, iface, polling, regular, actions);
             }
         }
-
         // Send periodic Hellos on active virtual links (RFC 2328 §15).
         for vl in &mut self.vlinks {
             if vl.state == InterfaceState::PointToPoint && now_ms >= vl.next_hello_ms {

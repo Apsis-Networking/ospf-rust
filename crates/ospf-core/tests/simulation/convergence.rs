@@ -646,3 +646,22 @@ fn v2_summary_mask_collision() -> Result {
     assert_eq!(db.headers_for_area(Ipv4Addr::UNSPECIFIED, false).len(), 2);
     Ok(())
 }
+
+#[test]
+fn v2_poll() -> Result {
+    let mut a = cfg(1)?;
+    a.ipv6_enabled = false;
+    a.interfaces[0].network_type = NetworkType::Nbma;
+    a.interfaces[0].static_neighbors = vec!["10.0.0.2".parse()?];
+    a.interfaces[0].poll_interval = 90;
+    let mut e = OspfEngine::new(a);
+    for n in 0..10 {
+        e.handle_event(OspfEvent::Tick { now_ms: n * 1000 });
+    }
+    assert!(e.handle_event(OspfEvent::Tick { now_ms: 10000 }).is_empty());
+    assert!(
+        !e.handle_event(OspfEvent::Tick { now_ms: 90_000 })
+            .is_empty()
+    );
+    Ok(())
+}

@@ -10,6 +10,8 @@ impl V2Engine {
         &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
+        polling: bool,
+        regular: bool,
         actions: &mut Vec<OspfAction>,
     ) {
         if self.vlinks.iter().any(|vl| vl.iface_name == iface.name) {
@@ -49,12 +51,24 @@ impl V2Engine {
 
         match iface.network_type {
             NetworkType::Nbma => {
-                let mut targets: BTreeSet<Ipv4Addr> =
-                    iface.static_neighbors.iter().copied().collect();
-                for ((name, _), n) in &self.neighbors {
-                    if name == &iface.name {
-                        targets.insert(n.src_ip);
-                    }
+                let active: BTreeSet<_> = self
+                    .neighbors
+                    .iter()
+                    .filter(|((name, _), _)| name == &iface.name)
+                    .map(|(_, n)| n.src_ip)
+                    .collect();
+                let mut targets = BTreeSet::new();
+                if polling {
+                    targets.extend(
+                        iface
+                            .static_neighbors
+                            .iter()
+                            .filter(|ip| !active.contains(*ip))
+                            .copied(),
+                    );
+                }
+                if regular {
+                    targets.extend(active);
                 }
                 for dst in targets {
                     self.send_packet(iface, dst, &pkt, actions);
@@ -141,7 +155,7 @@ impl V2Engine {
                 nbr.state = NeighborState::Init;
             }
             nbr.dead_at_ms = dead_at;
-            self.emit_hello(config, iface, actions);
+            self.emit_hello(config, iface, false, true, actions);
             return false;
         }
         nbr.src_ip = src;
@@ -194,7 +208,7 @@ impl V2Engine {
                 &[],
             );
             topology_changed |= eff.full_changed;
-            self.emit_hello(config, iface, actions);
+            self.emit_hello(config, iface, false, true, actions);
         }
 
         if matches!(
