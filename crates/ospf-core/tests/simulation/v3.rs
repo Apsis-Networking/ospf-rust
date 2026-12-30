@@ -1,0 +1,126 @@
+//! IPv6 multi-area and media simulations.
+use super::{EngineConfig, InterfaceConfig, IpNet, Ipv4Addr, NetworkType, VirtualBus, fast_spf};
+use ospf_core::{AreaConfig, AreaType};
+
+fn chain(
+    network_type: NetworkType,
+    area_type: AreaType,
+) -> Result<VirtualBus, Box<dyn std::error::Error>> {
+    let mut bus = VirtualBus::new();
+    let area = Ipv4Addr::from(1);
+    for id in 1..=3u32 {
+        let home = if id == 3 { area } else { Ipv4Addr::UNSPECIFIED };
+        let mut interfaces = vec![InterfaceConfig {
+            name: "lo".into(),
+            area: home,
+            passive: true,
+            ipv6_prefixes: vec![format!("2001:db8::{id}/128").parse()?],
+            ..Default::default()
+        }];
+        for index in 1..=2 {
+            if index == id || index + 1 == id {
+                interfaces.push(InterfaceConfig {
+                    name: format!("if{index}"),
+                    if_index: index,
+                    area: if index == 1 {
+                        Ipv4Addr::UNSPECIFIED
+                    } else {
+                        area
+                    },
+                    network_type,
+                    ipv6_link_local: Some(format!("fe80::{id}").parse()?),
+                    ipv6_prefixes: vec![format!("2001:db8:{index}::{id}/64").parse()?],
+                    hello_interval: 1,
+                    dead_interval: 3,
+                    ..Default::default()
+                });
+            }
+        }
+        bus.add_router(
+            &id.to_string(),
+            EngineConfig {
+                router_id: Ipv4Addr::from(id),
+                interfaces,
+                ipv6_enabled: true,
+                spf_delay: fast_spf(),
+                areas: vec![AreaConfig {
+                    id: area,
+                    area_type,
+                    ranges: vec![],
+                }],
+                redistribute_connected: id == 3,
+                connected_v6: if id == 3 {
+                    vec!["2001:db8:99::/48".parse()?]
+                } else {
+                    vec![]
+                },
+                external_metric_type: 1,
+                external_metric: 7,
+                ..Default::default()
+            },
+        );
+    }
+    bus.connect(("1", "if1"), ("2", "if1"));
+    bus.connect(("2", "if2"), ("3", "if2"));
+    for _ in 0..100 {
+        bus.step(100);
+    }
+    Ok(bus)
+}
+
+#[test]
+fn ipv6_summaries_and_external_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let bus = chain(NetworkType::PointToPoint, AreaType::Normal)?;
+    let snap = bus.routers["1"].snapshot(bus.now_ms);
+    for ty in [0x2003, 0x2004, 0x4005] {
+        assert!(snap.lsdb.iter().any(|e| e.ls_type == ty), "missing {ty:x}");
+    }
+    for (net, cost) in [("2001:db8::3/128", 20), ("2001:db8:99::/48", 27)] {
+        let prefix = net.parse::<IpNet>()?;
+        assert!(
+            snap.routes
+                .iter()
+                .any(|r| r.prefix == prefix && r.metric == cost),
+            "{:?}",
+            snap.routes
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ipv6_nssa_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let bus = chain(NetworkType::PointToPoint, AreaType::Nssa)?;
+    assert!(
+        bus.routers["2"]
+            .snapshot(0)
+            .lsdb
+            .iter()
+            .any(|e| e.ls_type == 0x2007)
+    );
+    assert!(
+        !bus.routers["1"]
+            .snapshot(0)
+            .lsdb
+            .iter()
+            .any(|e| e.ls_type == 0x2007)
+    );
+    let prefix = "2001:db8:99::/48".parse::<IpNet>()?;
+    assert!(bus.routers["1"].routes().iter().any(|r| r.prefix == prefix));
+    Ok(())
+}
+
+#[test]
+fn disconnected_asbr_withdraws_summaries_and_external_routes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = chain(NetworkType::PointToPoint, AreaType::Normal)?;
+    bus.set_link_state("2", "if2", false);
+    for _ in 0..10 {
+        bus.step(100);
+    }
+    for net in ["2001:db8::3/128", "2001:db8:99::/48"] {
+        let prefix = net.parse::<IpNet>()?;
+        assert!(!bus.routers["1"].routes().iter().any(|r| r.prefix == prefix));
+    }
+    Ok(())
+}

@@ -270,7 +270,7 @@ impl OspfEngine {
     fn run_spf(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {
         let mut new_rib = self.v2.compute_spf(&self.config, now_ms, actions);
         if self.config.ipv6_enabled {
-            new_rib.extend(self.v3.compute_spf(&self.config));
+            new_rib.extend(self.v3.compute_spf(&self.config, actions));
         }
         new_rib.sort_by(|a, b| a.prefix.cmp(&b.prefix));
         let updates = diff_rib(&self.installed_rib, &new_rib);

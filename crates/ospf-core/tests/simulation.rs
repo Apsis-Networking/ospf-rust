@@ -570,3 +570,6 @@ fn v3_instance_isolation() -> Result<(), Box<dyn std::error::Error>> {
     }));
     Ok(())
 }
+
+#[path = "simulation/v3.rs"]
+mod v3;

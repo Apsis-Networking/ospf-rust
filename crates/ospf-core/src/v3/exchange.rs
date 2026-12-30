@@ -58,7 +58,7 @@ impl V3Engine {
             let reply = OspfV3Packet {
                 header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Dbd(DbdV3 {
-                    options: 0x13,
+                    options: super::options(config, iface.area),
                     interface_mtu: iface.mtu,
                     flags: DbdFlags {
                         init: false,

@@ -19,6 +19,21 @@ pub fn compute_spf_v3(
     interfaces: &[InterfaceConfig],
     peer_ll: &BTreeMap<(String, Ipv4Addr), Ipv6Addr>,
 ) -> Vec<RouteEntry> {
+    area_paths(self_router_id, lsdb, interfaces, peer_ll).routes
+}
+
+#[derive(Default)]
+pub(super) struct Paths {
+    pub routers: BTreeMap<Ipv4Addr, (u32, BTreeSet<Nexthop>, u8)>,
+    pub routes: Vec<RouteEntry>,
+}
+
+pub(super) fn area_paths(
+    self_router_id: Ipv4Addr,
+    lsdb: &BTreeMap<LsaKeyV3, LsaV3>,
+    interfaces: &[InterfaceConfig],
+    peer_ll: &BTreeMap<(String, Ipv4Addr), Ipv6Addr>,
+) -> Paths {
     let mut dist: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
     let mut first_hops: BTreeMap<Ipv4Addr, BTreeSet<Nexthop>> = BTreeMap::new();
     let mut heap: BinaryHeap<Reverse<(u32, Ipv4Addr)>> = BinaryHeap::new();
@@ -91,6 +106,29 @@ pub fn compute_spf_v3(
         }
     }
 
+    let prefixes = prefix_routes(interfaces, prefix_lsas, self_router_id, &dist, &first_hops);
+    let routers = first_hops
+        .into_iter()
+        .filter_map(|(id, hops)| {
+            let LsaBodyV3::Router(r) = &router_lsas.get(&id)?.body else {
+                return None;
+            };
+            Some((id, (*dist.get(&id)?, hops, r.flags)))
+        })
+        .collect();
+    Paths {
+        routes: prefixes,
+        routers,
+    }
+}
+
+fn prefix_routes(
+    interfaces: &[InterfaceConfig],
+    prefix_lsas: Vec<&LsaV3>,
+    self_router_id: Ipv4Addr,
+    dist: &BTreeMap<Ipv4Addr, u32>,
+    first_hops: &BTreeMap<Ipv4Addr, BTreeSet<Nexthop>>,
+) -> Vec<RouteEntry> {
     let local_prefixes: BTreeSet<Ipv6Net> = interfaces
         .iter()
         .filter(|i| i.up)
@@ -112,7 +150,10 @@ pub fn compute_spf_v3(
             continue;
         };
         for p in &iap.prefixes {
-            if let Ok(net) = Ipv6Net::new(p.address, p.prefix_len) {
+            if p.prefix_options & 1 == 0
+                && !p.address.is_unicast_link_local()
+                && let Ok(net) = Ipv6Net::new(p.address, p.prefix_len)
+            {
                 let trunc = net.trunc();
                 if local_prefixes.contains(&trunc) {
                     continue;

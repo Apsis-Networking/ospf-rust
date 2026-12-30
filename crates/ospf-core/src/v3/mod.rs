@@ -1,10 +1,12 @@
 //! OSPFv3 (RFC 5340) protocol state machine and SPF module.
 
+mod border;
 mod exchange;
 mod flooding;
 mod hello;
 mod lsdb;
 mod originate;
+mod routes;
 pub mod spf;
 mod transmit;
 
@@ -22,7 +24,7 @@ use ospf_wire::{ALL_SPF_ROUTERS_V6, INITIAL_SEQUENCE_NUMBER};
 
 use crate::events::OspfAction;
 use crate::types::{
-    EngineConfig, InterfaceConfig, LsdbEntrySnapshot, NeighborSnapshot, NeighborState, RouteEntry,
+    EngineConfig, InterfaceConfig, LsdbEntrySnapshot, NeighborSnapshot, NeighborState,
 };
 
 #[derive(Debug, Clone)]
@@ -108,7 +110,7 @@ impl V3Engine {
             body: OspfV3Body::Hello(HelloV3 {
                 interface_id: iface.if_index,
                 router_priority: iface.priority,
-                options: 0x0000_0013,
+                options: options(config, iface.area),
                 hello_interval: iface.hello_interval,
                 dead_interval: u16::try_from(iface.dead_interval).unwrap_or(u16::MAX),
                 designated_router: Ipv4Addr::UNSPECIFIED,
@@ -225,33 +227,6 @@ impl V3Engine {
         }
     }
 
-    pub(crate) fn compute_spf(&self, config: &EngineConfig) -> Vec<RouteEntry> {
-        let peer_ll: BTreeMap<(String, Ipv4Addr), Ipv6Addr> = self
-            .neighbors
-            .iter()
-            .filter(|(_, n)| n.state == NeighborState::Full)
-            .map(|(k, n)| (k.clone(), n.src_ip))
-            .collect();
-        let mut routes = BTreeMap::new();
-        for area in crate::v2::originate::active_areas(config, false) {
-            let db = self
-                .lsdb
-                .iter()
-                .filter(|((scope, _), _)| *scope == lsdb::Scope::Area(area))
-                .map(|((_, k), v)| (*k, v.clone()))
-                .collect();
-            for route in spf::compute_spf_v3(config.router_id, &db, &config.interfaces, &peer_ll) {
-                crate::rib::insert_route(
-                    &mut routes,
-                    route.prefix,
-                    route.metric,
-                    &route.nexthops.into_iter().collect(),
-                );
-            }
-        }
-        crate::rib::finalize_routes(routes)
-    }
-
     fn promote_neighbor_full(
         &mut self,
         config: &EngineConfig,
@@ -279,5 +254,13 @@ const fn v3_header(router_id: Ipv4Addr, iface: &InterfaceConfig) -> OspfV3Header
         router_id,
         area_id: iface.area,
         instance_id: iface.instance_id,
+    }
+}
+
+fn options(c: &EngineConfig, area: Ipv4Addr) -> u32 {
+    match c.area_type(area) {
+        crate::AreaType::Normal => 0x13,
+        crate::AreaType::Nssa => 0x19,
+        crate::AreaType::Stub { .. } => 0x11,
     }
 }

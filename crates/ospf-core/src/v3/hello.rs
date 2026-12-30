@@ -15,7 +15,8 @@ impl V3Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
-        if hello.hello_interval != iface.hello_interval
+        if hello.options & 0xa != super::options(config, iface.area) & 0xa
+            || hello.hello_interval != iface.hello_interval
             || u32::from(hello.dead_interval) != iface.dead_interval
         {
             return;
@@ -48,7 +49,7 @@ impl V3Engine {
             let dbd = OspfV3Packet {
                 header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Dbd(DbdV3 {
-                    options: 0x13,
+                    options: super::options(config, iface.area),
                     interface_mtu: iface.mtu,
                     flags: DbdFlags {
                         init: true,

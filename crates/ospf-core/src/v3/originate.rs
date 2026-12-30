@@ -57,7 +57,7 @@ impl V3Engine {
                     seq,
                     LsaBodyV3::Link(LinkLsaV3 {
                         router_priority: iface.priority,
-                        options: 0x13,
+                        options: super::options(config, area),
                         link_local_address: ll,
                         prefixes: link_prefixes,
                     }),
@@ -65,23 +65,22 @@ impl V3Engine {
                 generated.push((Scope::Link(iface.if_index), link_lsa));
             }
         }
-        for p in &config.connected_v6 {
-            prefixes.push(OspfV3Prefix {
-                prefix_len: p.prefix_len(),
-                prefix_options: 0,
-                metric: 0,
-                address: p.network(),
-            });
-        }
-
         let r_lsa = LsaV3::new(
             0,
             0,
             config.router_id,
             seq,
             LsaBodyV3::Router(RouterLsaV3 {
-                flags: u8::from(abr),
-                options: 0x13,
+                flags: u8::from(abr)
+                    | (u8::from(
+                        config.redistribute_connected
+                            || abr
+                                && config
+                                    .areas
+                                    .iter()
+                                    .any(|a| a.area_type == crate::AreaType::Nssa),
+                    ) << 1),
+                options: super::options(config, area),
                 links,
             }),
         );
