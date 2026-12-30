@@ -1,4 +1,5 @@
 //! OSPFv3 (RFC 5340) protocol state machine and SPF module.
+pub(crate) mod restart;
 
 mod border;
 mod broadcast;
@@ -49,6 +50,7 @@ struct NeighborV3 {
 /// Self-contained OSPFv3 protocol state machine.
 #[derive(Debug)]
 pub(crate) struct V3Engine {
+    pub(crate) recovering: bool,
     pub(crate) translators: crate::nssa::Election,
     lans: BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
     neighbors: BTreeMap<(String, Ipv4Addr), NeighborV3>,
@@ -59,6 +61,7 @@ pub(crate) struct V3Engine {
 impl V3Engine {
     pub(crate) fn new(config: &EngineConfig) -> Self {
         let mut eng = Self {
+            recovering: false,
             translators: crate::nssa::Election::default(),
             lans: BTreeMap::new(),
             neighbors: BTreeMap::new(),

@@ -102,6 +102,19 @@ pub struct RtnetlinkFibBackend {
 }
 
 impl RtnetlinkFibBackend {
+    /// Check the exact kernel keys recorded by this instance before saving a restart.
+    pub async fn owns_routes(&self, routes: &[RouteEntry]) -> bool {
+        let known = self.priorities.lock().await;
+        known.len() == routes.len()
+            && routes
+                .iter()
+                .all(|r| known.get(&r.prefix) == Some(&r.metric))
+    }
+
+    /// Resume ownership of protocol-188 priorities from a trusted same-namespace checkpoint.
+    pub async fn resume_routes(&self, routes: &[RouteEntry]) {
+        *self.priorities.lock().await = routes.iter().map(|r| (r.prefix, r.metric)).collect();
+    }
     /// Wrap an existing `rtnetlink::Handle`.
     #[must_use]
     pub fn new(handle: Handle) -> Self {

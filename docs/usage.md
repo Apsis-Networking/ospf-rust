@@ -153,3 +153,28 @@ Each runs two local daemons with disposable veth interfaces. The first two
 verify dual-stack routes, an address addition and link withdrawal. The last
 checks that the ESP policy rejects a cleartext IPv6 peer while IPv4 converges.
 Production ESP security associations must be provisioned externally.
+
+### Planned graceful restart
+
+Enable `restart_helper_secs` on participating peers. Start the restarting
+daemon with `--restart-grace 20` to request 20 seconds of assistance
+(1–120 seconds). Configure a supervisor to start the same daemon again
+immediately after a successful exit. Send SIGUSR2 to the running daemon for
+a planned restart. SIGTERM and SIGINT still withdraw routes.
+
+The daemon checks its installed route priorities, writes a private checkpoint
+next to the control socket with a `.restart` suffix, sends link-local grace
+requests to Full peers and exits with its routes in place. The checkpoint
+contains local LSAs, adjacencies, election state, authentication counters
+and the forwarding table. Keep the same configuration, router ID, control
+socket, Linux boot and network namespace across the restart.
+
+The next instance consumes the checkpoint, rebuilds remote databases and
+reconciles forwarding when all previous neighbors return to Full or the
+grace period expires. A link or configuration change ends recovery early.
+If the supervisor never starts a replacement process, the retained kernel
+routes can persist beyond the helper deadline. An unexpected process crash
+does not initiate graceful restart.
+
+Run `bash tests/netns.sh restart` after building both binaries to exercise a
+process restart longer than the configured dead interval.

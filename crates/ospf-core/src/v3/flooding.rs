@@ -30,6 +30,8 @@ impl V3Engine {
                     && let super::LsaBodyV3::Unknown(data) = &lsa.body
                     && let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid))
                     && n.state == NeighborState::Full
+                    && n.peer_if_id == key.link_state_id
+                    && n.src_ip == src
                     && let Some(rem) = ospf_wire::grace::remaining(data, lsa.header.ls_age, None)
                 {
                     n.helper.update(

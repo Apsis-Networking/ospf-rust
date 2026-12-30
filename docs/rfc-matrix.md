@@ -53,4 +53,4 @@ is present in the daemon.
 
 ## Scope of partial implementations
 
-- Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.
+- RFC 3623 and RFC 5187 support bounded helper mode and planned process restart with forwarding preservation, database resynchronization, MaxAge flush and timeout cleanup. Unplanned crash recovery and reliable acknowledgment of every grace request before exit remain open.

@@ -8,6 +8,7 @@ fn grace_tlv_lengths_and_age() {
         assert_eq!(remaining(&tlvs[..n], 0, None), None);
     }
     tlvs.extend([0, 3, 0, 4, 192, 0, 2, 1]);
+    assert_eq!(planned(30, Some([192, 0, 2, 1])), tlvs);
     assert_eq!(remaining(&tlvs, 0, Some([192, 0, 2, 1])), Some(30));
     assert_eq!(remaining(&tlvs, 0, Some([192, 0, 2, 2])), None);
 }
@@ -41,4 +42,17 @@ pub fn remaining(mut data: &[u8], age: u16, source: Option<[u8; 4]>) -> Option<u
             .min(u32::from(crate::MAX_AGE))
             .saturating_sub(u32::from(age)),
     )
+}
+
+/// Encode the grace period, software restart reason and optional interface address.
+#[must_use]
+pub fn planned(period: u32, source: Option<[u8; 4]>) -> Vec<u8> {
+    let mut data = vec![0, 1, 0, 4];
+    data.extend(period.to_be_bytes());
+    data.extend([0, 2, 0, 1, 1, 0, 0, 0]);
+    if let Some(address) = source {
+        data.extend([0, 3, 0, 4]);
+        data.extend(address);
+    }
+    data
 }

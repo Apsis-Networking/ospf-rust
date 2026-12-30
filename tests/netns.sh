@@ -2,8 +2,8 @@
 # Run after cargo build --bins. Each router has its own disposable network stack.
 set -euo pipefail
 case "${1-}" in
-    esp|at|clear-peer) ;;
-    *) echo "usage: $0 esp|at|clear-peer" >&2; exit 2 ;;
+    esp|at|clear-peer|restart) ;;
+    *) echo "usage: $0 esp|at|clear-peer|restart" >&2; exit 2 ;;
 esac
 exec unshare --user --map-root-user --net bash -seu -o pipefail -- "$1" <<'ROUTERS'
 work=$(mktemp -d)
@@ -38,6 +38,7 @@ router_id: 10.0.0.$id
 ipv6: true
 hello_interval: 1
 dead_interval: 4
+restart_helper_secs: 20
 interfaces:
   - name: lo
     passive: true
@@ -54,7 +55,9 @@ CFG
     elif [ "$1" = at ]; then
         echo "    auth_v3: {sa_id: 2, key: test-only-link, epoch_file: $work/$id.epoch}" >> "$work/$id.yaml"
     fi
-    "${run[@]}" target/debug/ospfd </dev/null -c "$work/$id.yaml" --control-socket "$work/$id.sock" >"$work/$id.log" 2>&1 &
+    flags=()
+    if [[ $1 == restart ]]; then flags=(--restart-grace 20); fi
+    "${run[@]}" target/debug/ospfd "${flags[@]}" </dev/null -c "$work/$id.yaml" --control-socket "$work/$id.sock" >"$work/$id.log" 2>&1 &
     pids+=("$!")
 done
 
@@ -79,10 +82,30 @@ wait_route -6 2001:db8::2
 if [[ $1 == esp ]]; then
     ip -s xfrm state list nokeys | grep -E '[1-9][0-9]*\(packets\)'
 fi
+if [[ $1 == restart ]]; then
+    kill -USR2 "${pids[0]}"
+    wait "${pids[0]}"
+    sleep 5
+    ip -6 route show proto 188 | grep -F '2001:db8::2 via'
+    nsenter -t "$ns" -n ip -6 route show proto 188 | grep -F '2001:db8::1 via'
+    nsenter -t "$ns" -n ip -4 route show proto 188 | grep -F '10.0.0.1 via'
+    target/debug/ospfd --restart-grace 20 -c "$work/1.yaml" --control-socket "$work/1.sock" </dev/null >>"$work/1.log" 2>&1 &
+    pids[0]=$!
+    for attempt in {1..48}; do
+        if grep -q 'graceful restart completed' "$work/1.log"; then break; fi
+        sleep .25
+    done
+    grep -q 'graceful restart completed' "$work/1.log"
+    wait_route -4 10.0.0.2
+    wait_route -6 2001:db8::2
+fi
 nsenter -t "$ns" -n ip -6 address add 2001:db8::22/128 dev lo nodad
 wait_route -6 2001:db8::22
 ip link set lan1 down
-sleep 1
+for attempt in {1..40}; do
+    if target/debug/ospfctl --socket "$work/1.sock" health | grep -q '"routes":0'; then break; fi
+    sleep .25
+done
+target/debug/ospfctl --socket "$work/1.sock" health | grep '"routes":0'
 [[ -z $(ip -6 route show proto 188) && -z $(ip -4 route show proto 188) ]]
-target/debug/ospfctl --socket "$work/1.sock" health
 ROUTERS

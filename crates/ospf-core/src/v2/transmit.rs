@@ -86,6 +86,9 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
+        if self.recovering {
+            return;
+        }
         let (active_vlinks, _) = collect_active_vlinks(&self.vlinks, &self.neighbors);
         let generated = originate_base_lsas(
             config,

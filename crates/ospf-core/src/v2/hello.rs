@@ -136,6 +136,11 @@ impl V2Engine {
             && !two_way
             && nbr.src_ip == src
         {
+            if nbr.state == NeighborState::Full {
+                nbr.clear_lists();
+                nbr.state = NeighborState::Init;
+            }
+            nbr.dead_at_ms = dead_at;
             self.emit_hello(config, iface, actions);
             return false;
         }

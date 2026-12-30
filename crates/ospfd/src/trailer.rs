@@ -18,7 +18,7 @@ fn now() -> Option<u64> {
 pub(super) struct Association {
     keys: BTreeMap<u16, (Lifetime, TrailerKey)>,
     sequence: u64,
-    received: BTreeMap<([u8; 4], u8), u64>,
+    pub(super) received: BTreeMap<([u8; 4], u8), u64>,
 }
 impl Association {
     pub(super) fn open(config: &TrailerConfig) -> Result<Self> {

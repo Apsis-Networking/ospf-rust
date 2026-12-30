@@ -6,6 +6,9 @@ use super::{
 };
 impl V3Engine {
     pub(super) fn originate_self_lsas(&mut self, config: &EngineConfig) -> Vec<Update> {
+        if self.recovering {
+            return Vec::new();
+        }
         self.self_seq = LsaV2::next_seq(self.self_seq);
         let mut desired = Vec::new();
         let areas = crate::v2::originate::active_areas(config, false);

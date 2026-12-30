@@ -1,0 +1,88 @@
+//! Planned restart and expiry with the peer unavailable.
+use super::{EngineConfig, VirtualBus, fast_spf, lo_iface, p2p_iface};
+use ospf_core::{FibUpdate, NeighborState, OspfAction, OspfEngine, OspfEvent};
+use std::net::Ipv4Addr;
+
+fn pair() -> Result<VirtualBus, Box<dyn std::error::Error>> {
+    let mut bus = VirtualBus::new();
+    for id in 1..=2 {
+        let router_id = Ipv4Addr::from(id);
+        bus.add_router(
+            &id.to_string(),
+            EngineConfig {
+                router_id,
+                ipv6_enabled: true,
+                restart_helper_secs: 20,
+                spf_delay: fast_spf(),
+                interfaces: vec![
+                    lo_iface(router_id, format!("2001:db8::{id}").parse()?),
+                    p2p_iface(
+                        "eth",
+                        2,
+                        format!("192.0.2.{id}/24").parse()?,
+                        format!("fe80::{id}").parse()?,
+                        format!("2001:db8:1::{id}/64").parse()?,
+                        10,
+                    ),
+                ],
+                ..EngineConfig::default()
+            },
+        );
+    }
+    bus.connect(("1", "eth"), ("2", "eth"));
+    for _ in 0..90 {
+        bus.step(100);
+    }
+    Ok(bus)
+}
+
+#[test]
+fn restart_expiry_reconciles_old_forwarding_state() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = pair()?;
+    let old = bus.routers.get_mut("1").ok_or("missing engine")?;
+    let (state, requests) = old.prepare_restart(10).ok_or("missing checkpoint")?;
+    assert_eq!(requests.len(), 2);
+    let mut fresh = OspfEngine::new(old.config().clone());
+    fresh.resume(state, 2000)?;
+    assert!(fresh.recovering());
+    assert!(!fresh.routes().is_empty());
+    assert!(
+        fresh
+            .handle_event(OspfEvent::Tick { now_ms: 1999 })
+            .iter()
+            .all(|a| !matches!(a, OspfAction::Fib(_)))
+    );
+    assert_eq!(old.routes(), fresh.routes());
+    let actions = fresh.handle_event(OspfEvent::Tick { now_ms: 2000 });
+    assert!(!fresh.recovering());
+    assert!(fresh.routes().is_empty());
+    assert!(actions.iter().any(|a|matches!(a,OspfAction::Fib(updates) if updates.len()==old.routes().len() && updates.iter().all(|u|matches!(u,FibUpdate::Remove(_))))));
+    Ok(())
+}
+
+#[test]
+fn restart_rebuilds_both_remote_databases() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bus = pair()?;
+    for id in ["1", "2"] {
+        let old = bus.routers.get_mut(id).ok_or("missing engine")?;
+        let (state, _) = old.prepare_restart(20).ok_or("no checkpoint")?;
+        let expected = old.routes().to_vec();
+        let mut fresh = OspfEngine::new(old.config().clone());
+        fresh.resume(state, bus.now_ms + 20000)?;
+        bus.routers.insert(id.to_string(), fresh);
+        for _ in 0..100 {
+            bus.step(100);
+        }
+        let router = &bus.routers[id];
+        assert!(!router.recovering());
+        assert_eq!(router.routes(), expected);
+        assert!(
+            router
+                .snapshot(bus.now_ms)
+                .neighbors
+                .iter()
+                .all(|n| n.state == NeighborState::Full)
+        );
+    }
+    Ok(())
+}

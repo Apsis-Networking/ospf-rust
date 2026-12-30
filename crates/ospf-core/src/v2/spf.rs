@@ -54,7 +54,7 @@ struct RouterPath {
 }
 
 /// Transit-area reachability info for a virtual link endpoint (RFC 2328 §15).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VlinkEndpointInfo {
     /// Outgoing physical interface name toward the virtual neighbor.
     pub local_iface: String,

@@ -5,7 +5,9 @@ use ospf_wire::v3::{LSA_V3_INTER_ROUTER, LSA_V3_NSSA};
 use ospf_wire::{LS_REFRESH_TIME, MAX_AGE};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd,
+)]
 pub(super) enum Scope {
     Link(u32),
     Area(Ipv4Addr),

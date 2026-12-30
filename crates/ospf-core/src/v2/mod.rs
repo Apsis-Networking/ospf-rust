@@ -1,4 +1,5 @@
 //! OSPFv2 (RFC 2328) protocol engine coordinator.
+pub(crate) mod restart;
 
 mod exchange;
 mod external;
@@ -44,6 +45,7 @@ use crate::v2::virtual_link::{
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
 pub(crate) struct V2Engine {
+    pub(crate) recovering: bool,
     pub(crate) translators: crate::nssa::Election,
     pub(crate) ifaces: BTreeMap<String, InterfaceRuntime>,
     pub(crate) vlinks: Vec<VirtualLinkRuntime>,
@@ -61,6 +63,7 @@ impl V2Engine {
         let mut neighbors = BTreeMap::new();
         sync_virtual_links(config, &mut vlinks, &mut neighbors);
         let mut eng = Self {
+            recovering: false,
             translators: crate::nssa::Election::default(),
             ifaces,
             vlinks,

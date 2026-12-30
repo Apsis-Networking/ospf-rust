@@ -52,7 +52,7 @@ pub struct ElectionResult {
 }
 
 /// Runtime state of a single OSPFv2 interface (RFC 2328 §9).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceRuntime {
     /// Current interface FSM state.
     pub state: InterfaceState,
@@ -61,10 +61,13 @@ pub struct InterfaceRuntime {
     /// Elected Backup Designated Router IPv4 address (`0.0.0.0` if none / P2P).
     pub bdr: Ipv4Addr,
     /// `WaitTimer` deadline in milliseconds (only active in `Waiting`).
+    #[serde(skip)]
     pub wait_timer_ms: Option<u64>,
     /// Next Hello transmission deadline in milliseconds.
+    #[serde(skip)]
     pub next_hello_ms: u64,
     /// Next NBMA `PollTimer` deadline in milliseconds.
+    #[serde(skip)]
     pub next_poll_ms: u64,
     /// Monotonic cryptographic authentication sequence number (RFC 2328 §D.3).
     pub crypto_seq: u32,

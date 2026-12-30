@@ -72,6 +72,8 @@ impl V3Engine {
             && !two_way
             && entry.src_ip == src
         {
+            entry.restart_exchange();
+            entry.dead_at_ms = dead_at;
             self.emit_hello(config, iface, actions);
             return false;
         }

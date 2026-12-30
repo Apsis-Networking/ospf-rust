@@ -289,6 +289,7 @@ fn broadcast_lan_dr_bdr_election_and_network_lsa_convergence() {
         })
     });
     assert!(bad_ttl.is_some_and(|a| a.is_empty()));
+    restart_border(&mut bus, 2);
 }
 
 #[test]
@@ -860,6 +861,8 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
         bus.routers["R1"].routes().iter().any(|r| r.prefix == r4_lo),
         "R1 should reach R4 loopback across virtual link"
     );
+    restart_border(&mut bus, r2_snap.neighbors.len());
+    assert!(bus.routers["R1"].routes().iter().any(|r| r.prefix == r4_lo));
 }
 
 #[test]
@@ -886,4 +889,24 @@ fn nssa_range_replaces_component_outside_area() -> Result<(), Box<dyn std::error
         );
     }
     Ok(())
+}
+
+fn restart_border(bus: &mut MultiNetBus, peer_count: usize) {
+    let before = bus.routers["R2"].interface_dr_bdr_v2("eth0");
+    let Some(engine) = bus.routers.get_mut("R2") else {
+        return;
+    };
+    let restart = engine.prepare_restart(20);
+    assert!(restart.is_some());
+    if let Some((state, requests)) = restart {
+        assert_eq!(requests.len(), peer_count);
+        let mut next = OspfEngine::new(engine.config().clone());
+        assert!(next.resume(state, bus.now_ms + 20000).is_ok());
+        assert_eq!(next.interface_dr_bdr_v2("eth0"), before);
+        *engine = next;
+        for _ in 0..100 {
+            bus.step(100);
+        }
+        assert!(!bus.routers["R2"].recovering());
+    }
 }

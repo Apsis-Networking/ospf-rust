@@ -1,4 +1,6 @@
 //! Thin sans-I/O facade coordinating OSPFv2 and OSPFv3 protocol engines.
+pub(crate) mod restart;
+pub use restart::RestartState;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +14,8 @@ use crate::v3::V3Engine;
 /// Sans-I/O OSPFv2 + OSPFv3 protocol engine.
 #[derive(Debug)]
 pub struct OspfEngine {
+    recovery: Option<restart::Recovery>,
+    grace_sequence: i32,
     config: EngineConfig,
     v2: V2Engine,
     v3: V3Engine,
@@ -40,6 +44,8 @@ impl OspfEngine {
             last_age_ms: 0,
             spf_delay,
             installed_rib: Vec::new(),
+            recovery: None,
+            grace_sequence: ospf_wire::INITIAL_SEQUENCE_NUMBER,
         }
     }
 
@@ -143,9 +149,11 @@ impl OspfEngine {
                 }
             }
             OspfEvent::LinkStateChanged { iface, up, now_ms } => {
+                self.poll_restart(now_ms, true, &mut actions);
                 self.on_link_state(&iface, up, now_ms, &mut actions);
             }
             OspfEvent::ConfigUpdated { config, now_ms } => {
+                self.poll_restart(now_ms, true, &mut actions);
                 self.on_config_updated(config, now_ms, &mut actions);
             }
         }
@@ -157,6 +165,13 @@ impl OspfEngine {
     }
 
     fn on_tick(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {
+        if self
+            .recovery
+            .as_mut()
+            .is_some_and(|r| std::mem::take(&mut r.rejoin))
+        {
+            self.rejoin_designated_groups(actions);
+        }
         let changed_v2 = self.v2.on_tick(&self.config, now_ms, actions);
 
         let ifaces: Vec<InterfaceConfig> = self.config.interfaces.clone();
@@ -194,6 +209,10 @@ impl OspfEngine {
             self.spf_delay.trigger(now_ms);
         }
 
+        if self.recovering() {
+            self.poll_restart(now_ms, false, actions);
+            return;
+        }
         if self.spf_delay.poll(now_ms) {
             self.run_spf(now_ms, actions);
         }
@@ -281,6 +300,13 @@ impl OspfEngine {
         self.v3.retain_interfaces(&valid_ifaces);
         self.spf_delay.update_config(new_config.spf_delay);
         self.config = new_config;
+        self.rejoin_designated_groups(actions);
+        self.v2.refresh_and_flood(&self.config, now_ms, actions);
+        self.v3.refresh_and_flood(&self.config, actions);
+        self.spf_delay.trigger(now_ms);
+    }
+
+    fn rejoin_designated_groups(&self, actions: &mut Vec<OspfAction>) {
         for i in &self.config.interfaces {
             if self
                 .v2
@@ -300,10 +326,6 @@ impl OspfEngine {
                 });
             }
         }
-
-        self.v2.refresh_and_flood(&self.config, now_ms, actions);
-        self.v3.refresh_and_flood(&self.config, actions);
-        self.spf_delay.trigger(now_ms);
     }
 
     fn run_spf(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {

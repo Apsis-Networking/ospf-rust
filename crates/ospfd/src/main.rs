@@ -27,6 +27,7 @@ mod control;
 mod privilege;
 mod rate;
 mod reconfigure;
+mod restart;
 mod sandbox;
 use access::prepare_socket_listener;
 #[cfg(test)]
@@ -39,6 +40,9 @@ use tracing::{error, info, warn};
 #[derive(Debug, Parser)]
 #[command(name = "ospfd", version, about)]
 struct Cli {
+    /// Enable planned restart on SIGUSR2 with this grace period in seconds.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..=120))]
+    restart_grace: Option<u32>,
     /// Switch to this non-root numeric UID:GID after network setup.
     #[arg(long)]
     run_as: Option<privilege::Identity>,
@@ -140,6 +144,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     check.tick().await;
     let listener = prepare_socket_listener(&cli.control_socket)?;
     sandbox::install()?;
+    let recovery = restart::resume(&cli.control_socket, &mut engine, &mut sockets, &fib).await?;
     info!(
         router_id = %engine_cfg.router_id,
         socket = %cli.control_socket.display(),
@@ -150,6 +155,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut planned = signal(SignalKind::user_defined2())?;
     let mut sighup = signal(SignalKind::hangup()).context("register SIGHUP")?;
     let mut sigterm = signal(SignalKind::terminate()).context("register SIGTERM")?;
     let mut sigint = signal(SignalKind::interrupt()).context("register SIGINT")?;
@@ -160,7 +166,13 @@ async fn run_daemon(cli: Cli) -> Result<()> {
             _=check.tick()=>{pending=true;}
             _ = tick.tick() => {
                 if std::mem::take(&mut pending) && let Err(err)=active.refresh(None,&mut engine,&mut sockets,&fib,now_ms()).await{warn!(%err,"interface refresh failed");}
-                let actions = engine.handle_event(OspfEvent::Tick { now_ms: now_ms() });
+                let recovering=engine.recovering();
+                let now=now_ms();
+                let actions = engine.handle_event(OspfEvent::Tick { now_ms: now });
+                if recovering && !engine.recovering(){
+                    if recovery.is_some_and(|end|now<end){info!("graceful restart completed");}
+                    else{warn!("graceful restart timed out");}
+                }
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
             Some(pkt) = sockets.rx.recv() => {
@@ -191,6 +203,14 @@ async fn run_daemon(cli: Cli) -> Result<()> {
             _ = sighup.recv() => {
                 info!("received SIGHUP, reloading configuration");
                 if let Err(err)=active.refresh(Some(&cli.config), &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
+            }
+            _ = planned.recv() => {
+                if let Some(period)=cli.restart_grace{
+                    match restart::save(&cli.control_socket,period,&mut engine,&mut sockets,&fib).await {
+                        Ok(())=>{info!("planned restart, retaining routes");return Ok(());}
+                        Err(err)=>error!(%err,"planned restart declined"),
+                    }
+                }else{warn!("planned restart disabled");}
             }
             _ = sigterm.recv() => {
                 info!("received SIGTERM, shutting down");
