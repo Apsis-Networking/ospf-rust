@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use clap::Parser;
 mod configuration;
+mod sockets;
 use configuration::build_engine_config;
 use ospf_config::OspfConfig;
 use ospf_core::{EngineConfig, OspfAction, OspfEngine, OspfEvent};
@@ -19,6 +20,7 @@ use ospf_net::{
 use ospf_rpc::{RpcRequest, RpcResponse, serve_connection};
 #[cfg(test)]
 use ospf_wire::ALL_SPF_ROUTERS_V6;
+use sockets::{Sockets, apply_actions};
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
@@ -100,151 +102,6 @@ fn init_tracing(format: &str) {
     }
 }
 
-fn bind_sockets(
-    cfg: &EngineConfig,
-    pkt_tx: &mpsc::Sender<InboundPacket>,
-) -> (
-    BTreeMap<String, Arc<RawOspfV4Socket>>,
-    BTreeMap<String, Arc<RawOspfV6Socket>>,
-) {
-    let mut v4_socks = BTreeMap::new();
-    let mut v6_socks = BTreeMap::new();
-
-    for iface in &cfg.interfaces {
-        if iface.passive || !iface.up {
-            continue;
-        }
-        if let Some(v4) = iface.ipv4 {
-            match RawOspfV4Socket::bind(&iface.name, v4.addr()) {
-                Ok(sock) => {
-                    let sock = Arc::new(sock);
-                    v4_socks.insert(iface.name.clone(), Arc::clone(&sock));
-                    let tx = pkt_tx.clone();
-                    let name = iface.name.clone();
-                    tokio::spawn(async move {
-                        loop {
-                            match sock.recv_with_ttl().await {
-                                Ok((src, dst, ttl, bytes)) => {
-                                    if tx
-                                        .send(InboundPacket::V2 {
-                                            iface: name.clone(),
-                                            src,
-                                            dst,
-                                            ttl,
-                                            bytes,
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(iface = %name, %err, "OSPFv2 recv error");
-                                    tokio::time::sleep(Duration::from_millis(250)).await;
-                                }
-                            }
-                        }
-                    });
-                }
-                Err(err) => warn!(iface = %iface.name, %err, "failed to bind OSPFv2 socket"),
-            }
-        }
-        if cfg.ipv6_enabled && iface.if_index > 0 {
-            match RawOspfV6Socket::bind(&iface.name, iface.if_index) {
-                Ok(sock) => {
-                    let sock = Arc::new(sock);
-                    v6_socks.insert(iface.name.clone(), Arc::clone(&sock));
-                    let tx = pkt_tx.clone();
-                    let name = iface.name.clone();
-                    tokio::spawn(async move {
-                        loop {
-                            match sock.recv_with_destination().await {
-                                Ok((src, dst, bytes)) => {
-                                    if tx
-                                        .send(InboundPacket::V3 {
-                                            iface: name.clone(),
-                                            src,
-                                            dst,
-                                            bytes,
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(iface = %name, %err, "OSPFv3 recv error");
-                                    tokio::time::sleep(Duration::from_millis(250)).await;
-                                }
-                            }
-                        }
-                    });
-                }
-                Err(err) => warn!(iface = %iface.name, %err, "failed to bind OSPFv3 socket"),
-            }
-        }
-    }
-    (v4_socks, v6_socks)
-}
-
-async fn apply_actions(
-    actions: Vec<OspfAction>,
-    cfg: &EngineConfig,
-    v4_socks: &BTreeMap<String, Arc<RawOspfV4Socket>>,
-    v6_socks: &BTreeMap<String, Arc<RawOspfV6Socket>>,
-    fib: &dyn FibBackend,
-) {
-    for action in actions {
-        match action {
-            OspfAction::SendV2 { iface, dst, bytes } => {
-                if let Some(sock) = v4_socks.get(&iface)
-                    && let Err(err) = sock.send_to(dst, &bytes).await
-                {
-                    warn!(%iface, %dst, %err, "failed to send OSPFv2 packet");
-                }
-            }
-            OspfAction::SendV3 {
-                iface,
-                src: _,
-                dst,
-                bytes,
-            } => {
-                if let Some(sock) = v6_socks.get(&iface)
-                    && let Err(err) = sock.send_to(dst, &bytes).await
-                {
-                    warn!(%iface, %dst, %err, "failed to send OSPFv3 packet");
-                }
-            }
-            OspfAction::SetAllDRoutersV3 { iface, join } => {
-                if let Some(sock) = v6_socks.get(&iface)
-                    && let Err(err) = sock.set_all_drouters(join)
-                {
-                    warn!(%iface,%err,"IPv6 membership update failed");
-                }
-            }
-            OspfAction::SetAllDRoutersV2 { iface, join } => {
-                if let Some(sock) = v4_socks.get(&iface)
-                    && let Some(local_ip) = cfg
-                        .interfaces
-                        .iter()
-                        .find(|i| i.name == iface)
-                        .and_then(|i| i.ipv4.map(|n| n.addr()))
-                    && let Err(err) = sock.set_all_drouters(local_ip, join)
-                {
-                    warn!(%iface, join, %err, "failed to update AllDRouters membership");
-                }
-            }
-            OspfAction::Fib(updates) => {
-                if let Err(err) = fib.apply(&updates).await {
-                    error!(%err, count = updates.len(), "failed to apply FIB updates");
-                }
-            }
-        }
-    }
-}
-
 fn prepare_socket_listener(path: &Path) -> Result<UnixListener> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -268,8 +125,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let mut engine = OspfEngine::new(engine_cfg.clone());
     let fib = RtnetlinkFibBackend::new(handle.clone());
 
-    let (pkt_tx, mut pkt_rx) = mpsc::channel::<InboundPacket>(1024);
-    let (mut v4_socks, mut v6_socks) = bind_sockets(&engine_cfg, &pkt_tx);
+    let mut sockets = Sockets::bind(&engine_cfg, &file_cfg)?;
 
     let listener = prepare_socket_listener(&cli.control_socket)?;
     info!(
@@ -289,9 +145,9 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         tokio::select! {
             _ = tick.tick() => {
                 let actions = engine.handle_event(OspfEvent::Tick { now_ms: now_ms() });
-                apply_actions(actions, engine.config(), &v4_socks, &v6_socks, &fib).await;
+                apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, &fib).await;
             }
-            Some(pkt) = pkt_rx.recv() => {
+            Some(pkt) = sockets.rx.recv() => {
                 let event = match pkt {
                     InboundPacket::V2 { iface, src, dst, ttl, bytes } => OspfEvent::PacketV2 {
                         iface, src, dst, ttl: Some(ttl), bytes, now_ms: now_ms(),
@@ -301,7 +157,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                     },
                 };
                 let actions = engine.handle_event(event);
-                apply_actions(actions, engine.config(), &v4_socks, &v6_socks, &fib).await;
+                apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, &fib).await;
             }
             accept_res = listener.accept() => {
                 if let Ok((stream, _)) = accept_res {
@@ -331,14 +187,12 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                         };
                         async move { resp }
                     }).await;
-                    if should_reload {
-                        reload_config(&cli.config, &handle, &mut engine, &mut v4_socks, &mut v6_socks, &pkt_tx, &fib, now_ms()).await;
-                    }
+                    if should_reload && let Err(err)=reload_config(&cli.config, &handle, &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
                 }
             }
             _ = sighup.recv() => {
                 info!("received SIGHUP, reloading configuration");
-                reload_config(&cli.config, &handle, &mut engine, &mut v4_socks, &mut v6_socks, &pkt_tx, &fib, now_ms()).await;
+                if let Err(err)=reload_config(&cli.config, &handle, &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
             }
             _ = sigterm.recv() => {
                 info!("received SIGTERM, shutting down");
@@ -359,35 +213,24 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn reload_config(
     config_path: &Path,
     handle: &rtnetlink::Handle,
     engine: &mut OspfEngine,
-    v4_socks: &mut BTreeMap<String, Arc<RawOspfV4Socket>>,
-    v6_socks: &mut BTreeMap<String, Arc<RawOspfV6Socket>>,
-    pkt_tx: &mpsc::Sender<InboundPacket>,
+    sockets: &mut Sockets,
     fib: &dyn FibBackend,
     ts_ms: u64,
-) {
-    match OspfConfig::from_file(config_path) {
-        Ok(new_file) => match discover_interfaces(handle).await {
-            Ok(k_ifaces) => {
-                let new_cfg = build_engine_config(&new_file, &k_ifaces);
-                let (new_v4, new_v6) = bind_sockets(&new_cfg, pkt_tx);
-                *v4_socks = new_v4;
-                *v6_socks = new_v6;
-                let actions = engine.handle_event(OspfEvent::ConfigUpdated {
-                    config: new_cfg,
-                    now_ms: ts_ms,
-                });
-                apply_actions(actions, engine.config(), v4_socks, v6_socks, fib).await;
-                info!("configuration reloaded successfully");
-            }
-            Err(err) => error!(%err, "failed to re-discover interfaces on reload"),
-        },
-        Err(err) => error!(%err, "failed to reload configuration"),
-    }
+) -> Result<()> {
+    let file = OspfConfig::from_file(config_path)?;
+    let cfg = build_engine_config(&file, &discover_interfaces(handle).await?);
+    *sockets = Sockets::bind(&cfg, &file)?;
+    let actions = engine.handle_event(OspfEvent::ConfigUpdated {
+        config: cfg,
+        now_ms: ts_ms,
+    });
+    apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, fib).await;
+    info!("configuration reloaded");
+    Ok(())
 }
 
 fn to_rpc_ok<T: serde::Serialize>(val: &T) -> RpcResponse {

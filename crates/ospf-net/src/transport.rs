@@ -224,6 +224,18 @@ impl RawOspfV6Socket {
     ///
     /// Returns [`NetError`] if socket creation, configuration or multicast join fails.
     pub fn bind(iface: &str, if_index: u32) -> Result<Self, NetError> {
+        Self::bind_with_esp(iface, if_index, None)
+    }
+
+    /// Bind an IPv6 socket, optionally requiring mandatory ESP in both directions.
+    ///
+    /// # Errors
+    /// Fails if socket setup or either requested XFRM policy fails.
+    pub fn bind_with_esp(
+        iface: &str,
+        if_index: u32,
+        reqid: Option<std::num::NonZeroU32>,
+    ) -> Result<Self, NetError> {
         let sock = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::from(OSPF_IP_PROTO)))
             .map_err(|source| NetError::Io {
                 context: format!("create raw IPv6 OSPF socket on {iface}"),
@@ -238,6 +250,23 @@ impl RawOspfV6Socket {
                 context: format!("SO_BINDTODEVICE {iface}"),
                 source,
             })?;
+        if let Some(id) = reqid {
+            crate::ipsec::require_esp(&sock, id)?;
+            // Discard any packets queued between socket creation and policy installation.
+            let mut buf = [0; 1];
+            loop {
+                match recvfrom::<SockaddrIn6>(sock.as_raw_fd(), &mut buf) {
+                    Err(nix::errno::Errno::EAGAIN) => break,
+                    Err(source) => {
+                        return Err(NetError::Nix {
+                            context: "drain IPv6 socket".into(),
+                            source,
+                        });
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
         setsockopt(&sock, sockopt::Ipv6RecvPacketInfo, &true).map_err(|source| NetError::Nix {
             context: format!("enable IPv6 destination metadata on {iface}"),
             source,

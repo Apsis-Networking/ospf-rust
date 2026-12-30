@@ -82,6 +82,9 @@ fn validate_areas(cfg: &OspfConfig) -> Result<BTreeMap<Ipv4Addr, &ConfigAreaType
 fn validate_interfaces(cfg: &OspfConfig) -> Result<(), ConfigError> {
     let mut seen = BTreeSet::new();
     for iface in &cfg.interfaces {
+        if iface.ipsec_reqid.is_some() && !cfg.ipv6 {
+            return Err(ConfigError::Validation("ipsec_reqid requires ipv6".into()));
+        }
         if iface.name.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "interface name must not be empty".to_string(),
@@ -198,5 +201,15 @@ fn validate_auth(auth: &ConfigAuth, ctx: &str) -> Result<(), ConfigError> {
             }
             Ok(())
         }
+    }
+}
+
+#[test]
+fn esp_requires_ipv6_and_nonzero_request_id() {
+    for (enabled, id, valid) in [(true, 4, true), (true, 0, false), (false, 2, false)] {
+        let text = format!(
+            "router_id: 1.1.1.1\nipv6: {enabled}\ninterfaces:\n  - name: test\n    ipsec_reqid: {id}\n"
+        );
+        assert_eq!(OspfConfig::from_yaml_str(&text).is_ok(), valid);
     }
 }

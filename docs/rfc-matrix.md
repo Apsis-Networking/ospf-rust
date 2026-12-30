@@ -33,7 +33,8 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 multiple areas, ABR/ASBR behavior, and external redistribution | Partial |
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
-| RFC 4552 / RFC 7166 | OSPFv3 IPsec authentication | Unimplemented |
+| RFC 4552 | OSPFv3 IPsec authentication with operator-provisioned ESP transport SAs | Partial |
+| RFC 7166 | OSPFv3 Authentication Trailer | Unimplemented |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
 | RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Implemented |
 | RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Unimplemented |
@@ -44,7 +45,7 @@ is present in the daemon.
 | :--- | :--- | :--- |
 | Control plane | Unix control-socket permissions, peer credential checks, and request authorization | Unimplemented |
 | Control plane | Bounded RPC reads, request timeouts, and non-blocking connection handling | Unimplemented |
-| Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Unimplemented |
+| Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Partial |
 | Process | Privilege/capability drop after opening raw sockets and netlink | Unimplemented |
 | Process | Seccomp/sandboxing for the daemon process | Unimplemented |
 | Resource control | Neighbor/LSDB size limits, packet rate limiting, and SPF churn protection | Unimplemented |
@@ -55,3 +56,5 @@ is present in the daemon.
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
 - OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open. Broadcast links elect a DR and BDR by router ID, manage ff02::6 membership and use Network-LSAs for transit SPF. Network-referenced prefix aggregation remains open.
 - OSPFv3 database exchange and flooding separate link, area and AS scopes. Local LSAs refresh and obsolete advertisements flush. Reliable retransmission and database exchange pagination remain open.
+- RFC 4552 uses mandatory inbound and outbound XFRM socket policies. Security associations are externally provisioned. Live ESP interoperability remains unverified.
+- Reload stages all sockets and cancels retired readers. RPC result reporting remains open.

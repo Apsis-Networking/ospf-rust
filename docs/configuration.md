@@ -123,3 +123,12 @@ interfaces:
 Set `area_type: { type: nssa }` on every router in the area. The area must be
 non-backbone and cannot carry a virtual link. With `redistribute_connected: true`,
 an internal NSSA router advertises connected networks using Type-7 LSAs.
+
+### OSPFv3 IPsec
+
+Set `ipsec_reqid` to a nonzero Linux XFRM request ID on a participating
+interface with `ipv6: true`. The daemon requires ESP transport mode in both
+directions on that socket. Provision authenticated ESP security associations
+for unicast and multicast traffic in the router namespace before startup.
+The operator manages keys, algorithms and rollover. Failure to attach the
+policy rejects the socket set. Omit the field for ordinary IPv6 sockets.

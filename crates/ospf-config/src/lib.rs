@@ -223,6 +223,9 @@ const fn default_external_metric() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceFileConfig {
+    /// Require Linux ESP transport policies with this XFRM request ID.
+    #[serde(default)]
+    pub ipsec_reqid: Option<std::num::NonZeroU32>,
     /// OSPFv3 Instance ID for this link.
     #[serde(default)]
     pub instance_id: u8,
