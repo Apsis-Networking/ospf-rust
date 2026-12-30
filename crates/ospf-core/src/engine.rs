@@ -276,6 +276,8 @@ impl OspfEngine {
             if next.is_none_or(|i| {
                 i.up != old.up
                     || i.passive != old.passive
+                    || i.hello_interval != old.hello_interval
+                    || i.dead_interval != old.dead_interval
                     || i.if_index != old.if_index
                     || i.network_type != old.network_type
                     || i.area != old.area

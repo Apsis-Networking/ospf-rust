@@ -1,0 +1,71 @@
+//! Adjacency, flooding and route convergence scenarios.
+use super::*;
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn cfg(id: u8) -> Result<EngineConfig> {
+    Ok(EngineConfig {
+        router_id: Ipv4Addr::from(u32::from(id)),
+        ipv6_enabled: true,
+        spf_delay: fast_spf(),
+        interfaces: vec![
+            p2p_iface(
+                "eth0",
+                2,
+                format!("10.0.0.{id}/30").parse()?,
+                format!("fe80::{id}").parse()?,
+                format!("2001:db8:1::{id}/64").parse()?,
+                10,
+            ),
+            lo_iface(
+                format!("192.0.2.{id}").parse()?,
+                format!("2001:db8::{id}").parse()?,
+            ),
+        ],
+        ..Default::default()
+    })
+}
+fn advance(bus: &mut VirtualBus, secs: u32) {
+    for _ in 0..secs * 10 {
+        bus.step(100);
+    }
+}
+fn pair(a: EngineConfig, b: EngineConfig) -> VirtualBus {
+    let mut bus = VirtualBus::new();
+    bus.add_router("a", a);
+    bus.add_router("b", b);
+    bus.connect(("a", "eth0"), ("b", "eth0"));
+    advance(&mut bus, 10);
+    bus
+}
+fn reload(bus: &mut VirtualBus, name: &str, config: EngineConfig) {
+    bus.drain(VecDeque::from([(
+        name.to_owned(),
+        OspfEvent::ConfigUpdated {
+            config,
+            now_ms: bus.now_ms,
+        },
+    )]));
+}
+
+#[test]
+fn hello_reload() -> Result {
+    let mut a = cfg(1)?;
+    a.interfaces[0].hello_interval = 30;
+    a.interfaces[0].dead_interval = 120;
+    let mut b = cfg(2)?;
+    b.interfaces[0].hello_interval = 30;
+    b.interfaces[0].dead_interval = 120;
+    let mut bus = pair(a, b);
+    assert_eq!(bus.routers["a"].snapshot(0).neighbors.len(), 2);
+    reload(&mut bus, "a", cfg(1)?);
+    reload(&mut bus, "b", cfg(2)?);
+    advance(&mut bus, 5);
+    let neighbors = bus.routers["a"].snapshot(bus.now_ms).neighbors;
+    assert!(
+        neighbors.len() == 2
+            && neighbors
+                .iter()
+                .all(|n| n.state == NeighborState::Full && n.dead_remaining_ms <= 3000),
+        "{neighbors:?}"
+    );
+    Ok(())
+}

@@ -244,3 +244,6 @@ fn irregular_ticks_preserve_partial_seconds_in_both_databases() {
         assert_eq!(lsa.map(|l| l.age), Some(3), "{family}");
     }
 }
+
+#[path = "simulation/convergence.rs"]
+mod convergence;
