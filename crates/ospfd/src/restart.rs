@@ -1,4 +1,5 @@
 //! Single-use planned-restart state in the validated control socket directory.
+use ospf_net::FibBackend;
 mod pending;
 use super::{OspfEngine, RtnetlinkFibBackend, Sockets, apply_actions};
 use anyhow::{Result, ensure};
@@ -142,6 +143,7 @@ pub(super) async fn resume(
         }
     }
     fib.resume_routes(engine.routes()).await;
+    fib.reconcile(engine.routes()).await?;
     fs::remove_file(path)?;
     Ok(Some(remaining))
 }

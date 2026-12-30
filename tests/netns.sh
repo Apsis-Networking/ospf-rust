@@ -2,8 +2,8 @@
 # Run after cargo build --bins. Each router has its own disposable network stack.
 set -euo pipefail
 case "${1-}" in
-    esp|at|clear-peer|restart|no-helper|jumbo|ownership) ;;
-    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper|jumbo|ownership" >&2; exit 2 ;;
+    esp|at|clear-peer|restart|no-helper|jumbo|ownership|reconcile) ;;
+    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper|jumbo|ownership|reconcile" >&2; exit 2 ;;
 esac
 exec unshare --user --map-root-user --net bash -seu -o pipefail -- "$1" <<'ROUTERS'
 work=$(mktemp -d)
@@ -101,6 +101,20 @@ if [[ $1 == clear-peer ]]; then
     exit 0
 fi
 wait_route -6 2001:db8::2
+if [[ $1 == reconcile ]]; then
+    ip -6 route del 2001:db8::2/128 proto 188
+    ip -4 route del 10.0.0.2/32 proto 188
+    target/debug/ospfctl --socket "$work/1.sock" reload
+    wait_route -6 2001:db8::2
+    wait_route -4 10.0.0.2
+    # The periodic refresh must also repair drift without an explicit reload.
+    ip -4 route del 10.0.0.2/32 proto 188
+    for attempt in {1..140}; do
+        if ip -4 route show proto 188 | grep -Fq '10.0.0.2 via'; then exit 0; fi
+        sleep .25
+    done
+    exit 1
+fi
 if [[ $1 == jumbo ]]; then
     nsenter -t "$ns" -n bash -eu <<'LINKS'
 for i in {1..140}; do

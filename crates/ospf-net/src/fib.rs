@@ -20,12 +20,19 @@ use crate::error::NetError;
 pub const RTPROT_OSPF: u8 = 188;
 
 mod discovery;
+mod reconcile;
 pub use discovery::{KernelInterface, discover_interfaces};
 #[cfg(test)]
 mod tests;
 /// Port for installing and withdrawing OSPF routes in a forwarding table.
 #[async_trait]
 pub trait FibBackend: Send + Sync {
+    /// Compare installed routes with the desired table and repair discrepancies.
+    ///
+    /// # Errors
+    /// Returns an error when the table cannot be read or an update fails.
+    async fn reconcile(&self, desired: &[RouteEntry]) -> Result<(), NetError>;
+
     /// Apply a batch of incremental [`FibUpdate`] operations.
     ///
     /// # Errors
@@ -59,6 +66,13 @@ impl FakeFibBackend {
 
 #[async_trait]
 impl FibBackend for FakeFibBackend {
+    async fn reconcile(&self, desired: &[RouteEntry]) -> Result<(), NetError> {
+        if let Ok(mut map) = self.routes.lock() {
+            *map = desired.iter().map(|r| (r.prefix, r.clone())).collect();
+        }
+        Ok(())
+    }
+
     async fn apply(&self, updates: &[FibUpdate]) -> Result<(), NetError> {
         if let Ok(mut map) = self.routes.lock() {
             for upd in updates {
@@ -92,7 +106,11 @@ impl RtnetlinkFibBackend {
     /// Check the exact kernel keys recorded by this instance before saving a restart.
     pub async fn owns_routes(&self, routes: &[RouteEntry]) -> bool {
         let known = self.installed.lock().await;
-        known.len() == routes.len()
+        let Ok(present) = self.kernel_keys().await else {
+            return false;
+        };
+        known.keys().all(|key| present.contains(key))
+            && known.len() == routes.len()
             && routes
                 .iter()
                 .all(|r| known.get(&(r.prefix, r.metric)) == Some(r))
@@ -239,16 +257,38 @@ impl RtnetlinkFibBackend {
 
 #[async_trait]
 impl FibBackend for RtnetlinkFibBackend {
+    async fn reconcile(&self, desired: &[RouteEntry]) -> Result<(), NetError> {
+        let mut installed = self.installed.lock().await;
+        if !installed.is_empty() {
+            let present = self.kernel_keys().await?;
+            installed.retain(|key, _| present.contains(key));
+        }
+        self.sync_routes(&mut installed, desired).await
+    }
+
     async fn apply(&self, updates: &[FibUpdate]) -> Result<(), NetError> {
         if updates.is_empty() {
             return Ok(());
         }
         let mut installed = self.installed.lock().await;
+        self.apply_batch(&mut installed, updates).await
+    }
+}
+
+impl RtnetlinkFibBackend {
+    async fn apply_batch(
+        &self,
+        installed: &mut Installed,
+        updates: &[FibUpdate],
+    ) -> Result<(), NetError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
         let if_map = self.resolve_if_indices().await?;
         let mut result = Ok(());
         for update in updates {
             // An error on one destination must not skip unrelated updates.
-            let applied = self.apply_one(&mut installed, update, &if_map).await;
+            let applied = self.apply_one(installed, update, &if_map).await;
             result = result.and(applied);
         }
         result
