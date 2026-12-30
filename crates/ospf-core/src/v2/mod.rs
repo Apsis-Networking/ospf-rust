@@ -451,13 +451,20 @@ impl V2Engine {
         }
 
         // Originate ABR Type-3 & Type-4 Summary-LSAs (RFC 2328 §12.4.3).
-        let summaries = originate_summary_lsas(
+        let mut summaries = originate_summary_lsas(
             config,
             &spf_out.summary_candidates,
             &spf_out.asbr_candidates,
             !active_vlinks.is_empty(),
             now_ms,
             &mut self.lsdb,
+        );
+        originate::sync_externals(
+            config,
+            now_ms,
+            &mut self.lsdb,
+            &mut summaries,
+            Some(&spf_out),
         );
         if !summaries.is_empty() {
             self.flood_pairs(config, summaries, now_ms, actions);
@@ -554,8 +561,8 @@ impl V2Engine {
         {
             return false;
         }
-        let expected_e = area_options(config, iface.area) & OPT_E;
-        if (hello.options & OPT_E) != expected_e {
+        let expected_e = area_options(config, iface.area) & (OPT_E | ospf_wire::OPT_NP);
+        if (hello.options & (OPT_E | ospf_wire::OPT_NP)) != expected_e {
             return false;
         }
 
@@ -832,6 +839,9 @@ impl V2Engine {
                 link_state_id: e.link_state_id,
                 advertising_router: e.advertising_router,
             };
+            if ls_type == 5 && is_stub_area(config, iface.area) {
+                continue;
+            }
             if let Some(entry) = self.lsdb.get(iface.area, &lsa_key) {
                 lsas.push(entry.lsa.clone());
             } else {
@@ -885,7 +895,11 @@ impl V2Engine {
             stub,
             &iface.name,
             peer_rid,
-            lsas,
+            lsas.into_iter()
+                .filter(|l| {
+                    l.header.ls_type != 7 || config.area_type(iface.area) == crate::AreaType::Nssa
+                })
+                .collect(),
             now_ms,
             &mut self.lsdb,
             &mut self.neighbors,
@@ -1133,7 +1147,9 @@ impl V2Engine {
 }
 
 fn area_options(config: &EngineConfig, area_id: Ipv4Addr) -> u8 {
-    if is_stub_area(config, area_id) {
+    if config.area_type(area_id) == crate::AreaType::Nssa {
+        ospf_wire::OPT_NP
+    } else if is_stub_area(config, area_id) {
         0
     } else {
         OPT_E

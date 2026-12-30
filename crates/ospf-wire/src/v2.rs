@@ -530,7 +530,7 @@ impl LsaV2 {
             1 => LsaBodyV2::Router(decode_router_lsa_v2(payload)?),
             2 => LsaBodyV2::Network(decode_network_lsa_v2(payload)?),
             3 | 4 => LsaBodyV2::Summary(decode_summary_lsa_v2(payload)?),
-            5 => LsaBodyV2::AsExternal(decode_as_external_lsa_v2(payload)?),
+            5 | 7 => LsaBodyV2::AsExternal(decode_as_external_lsa_v2(payload)?),
             _ => LsaBodyV2::Unknown(payload.to_vec()),
         };
         Ok((Self { header, body }, len))

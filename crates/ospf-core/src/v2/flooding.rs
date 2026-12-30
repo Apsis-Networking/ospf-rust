@@ -262,12 +262,12 @@ fn age_for_transmit(lsas: &[LsaV2], transmit_delay: u16) -> Vec<LsaV2> {
         .collect()
 }
 
-/// True if `area_id` is configured as a stub area.
+/// Whether this area excludes AS-scoped LSAs.
 #[must_use]
 pub fn is_stub_area(config: &EngineConfig, area_id: Ipv4Addr) -> bool {
     config
         .areas
         .iter()
         .find(|a| a.id == area_id)
-        .is_some_and(|a| matches!(a.area_type, AreaType::Stub { .. }))
+        .is_some_and(|a| a.area_type != AreaType::Normal)
 }

@@ -69,6 +69,8 @@ pub struct VlinkEndpointInfo {
 /// Complete output of RFC 2328 §16 OSPFv2 SPF calculation.
 #[derive(Debug, Default)]
 pub struct SpfV2Output {
+    /// Reachable ABRs for NSSA translator election.
+    pub(crate) borders: BTreeSet<(Ipv4Addr, Ipv4Addr)>,
     /// Final sorted IPv4 routing table entries.
     pub routes: Vec<RouteEntry>,
     /// Intra-area & inter-area routes eligible for ABR Type-3 Summary origination.
@@ -257,6 +259,7 @@ pub fn compute_full_spf_v2(
         .collect();
 
     SpfV2Output {
+        borders: border_routers.keys().copied().collect(),
         routes,
         summary_candidates,
         asbr_candidates,
@@ -588,7 +591,16 @@ fn process_external_lsas(
         .map(|(k, v)| (*k, v.clone()))
         .collect();
 
-    for entry in lsdb.as_external.values() {
+    for (scope, entry) in lsdb.as_external.values().map(|e| (None, e)).chain(
+        lsdb.areas
+            .iter()
+            .filter(|(area, _)| config.area_type(**area) == crate::AreaType::Nssa)
+            .flat_map(|(area, db)| {
+                db.values()
+                    .filter(|e| e.lsa.header.ls_type == 7)
+                    .map(move |e| (Some(*area), e))
+            }),
+    ) {
         let lsa = &entry.lsa;
         if lsa.header.is_max_age() || lsa.header.advertising_router == config.router_id {
             continue;
@@ -620,6 +632,9 @@ fn process_external_lsas(
             continue;
         };
 
+        if scope.is_some_and(|id| id != area_id) {
+            continue;
+        }
         let rec = if ext.external_type2 {
             RouteRecord {
                 path_type: PathType::ExternalType2,

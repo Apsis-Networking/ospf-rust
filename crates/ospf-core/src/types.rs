@@ -101,6 +101,8 @@ pub enum AreaType {
     /// Standard area accepting all LSA types.
     #[default]
     Normal,
+    /// Not-so-stubby area with local Type-7 redistribution.
+    Nssa,
     /// Stub area blocking Type-5 AS-External LSAs.
     Stub {
         /// Suppress Type-3 Summary-LSAs except default route (totally stubby).
@@ -303,6 +305,15 @@ pub struct EngineConfig {
     pub connected_v4: Vec<Ipv4Net>,
     /// Extra connected IPv6 prefixes to advertise when `ipv6_enabled` is true.
     pub connected_v6: Vec<Ipv6Net>,
+}
+
+impl EngineConfig {
+    pub(crate) fn area_type(&self, id: Ipv4Addr) -> AreaType {
+        self.areas
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(AreaType::Normal, |a| a.area_type)
+    }
 }
 
 impl Default for EngineConfig {

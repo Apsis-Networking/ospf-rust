@@ -117,3 +117,9 @@ interfaces:
 - `interfaces` is empty, contains an empty `name`, or has duplicate interface names.
 - Any non-passive interface has `cost == 0`.
 - Any unknown key is present in YAML or JSON.
+
+### NSSA
+
+Set `area_type: { type: nssa }` on every router in the area. The area must be
+non-backbone and cannot carry a virtual link. With `redistribute_connected: true`,
+an internal NSSA router advertises connected networks using Type-7 LSAs.

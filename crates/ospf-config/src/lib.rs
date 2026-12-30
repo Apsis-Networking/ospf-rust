@@ -71,6 +71,8 @@ pub enum ConfigAreaType {
     /// Standard area accepting all LSA types.
     #[default]
     Normal,
+    /// Not-so-stubby area with local Type-7 redistribution.
+    Nssa,
     /// Stub area blocking Type-5 AS-External LSAs.
     Stub {
         /// If true, also suppress Type-3 Summary-LSAs except default route (totally stubby).

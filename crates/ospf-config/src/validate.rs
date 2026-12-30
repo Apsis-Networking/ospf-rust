@@ -58,10 +58,13 @@ fn validate_areas(cfg: &OspfConfig) -> Result<BTreeMap<Ipv4Addr, &ConfigAreaType
                 area.id
             )));
         }
-        if matches!(area.area_type, ConfigAreaType::Stub { .. }) && area.id.is_unspecified() {
+        if matches!(
+            area.area_type,
+            ConfigAreaType::Stub { .. } | ConfigAreaType::Nssa
+        ) && area.id.is_unspecified()
+        {
             return Err(ConfigError::Validation(
-                "backbone area 0.0.0.0 cannot be configured as a stub area (RFC 2328 §3.6)"
-                    .to_string(),
+                "backbone area 0.0.0.0 cannot be configured as a stub area or NSSA".to_string(),
             ));
         }
         if let ConfigAreaType::Stub { default_cost, .. } = area.area_type
@@ -136,10 +139,10 @@ fn validate_virtual_links(
         }
         if matches!(
             area_types.get(&vl.transit_area),
-            Some(ConfigAreaType::Stub { .. })
+            Some(ConfigAreaType::Stub { .. } | ConfigAreaType::Nssa)
         ) {
             return Err(ConfigError::Validation(format!(
-                "virtual link transit_area {} cannot be a stub area (RFC 2328 §3.6)",
+                "virtual link transit_area {} cannot be a stub area or NSSA",
                 vl.transit_area
             )));
         }

@@ -123,7 +123,10 @@ pub fn originate_base_lsas(
         if is_border {
             flags |= ROUTER_FLAG_B;
         }
-        if is_as_boundary && !is_stub_area(config, area_id) {
+        if (is_as_boundary
+            || is_border && areas.iter().any(|a| config.area_type(*a) == AreaType::Nssa))
+            && !matches!(config.area_type(area_id), AreaType::Stub { .. })
+        {
             flags |= ROUTER_FLAG_E;
         }
         if is_transit_for_vl {
@@ -195,57 +198,154 @@ pub fn originate_base_lsas(
         }
     }
 
-    originate_as_external_lsas(config, now_ms, lsdb, &mut out);
+    sync_externals(config, now_ms, lsdb, &mut out, None);
     out
 }
 
-fn originate_as_external_lsas(
+type ExternalMap = BTreeMap<(Option<Ipv4Addr>, Ipv4Addr), (u8, AsExternalLsaV2)>;
+fn local_externals(config: &EngineConfig, areas: &BTreeSet<Ipv4Addr>, normal: bool) -> ExternalMap {
+    let mut desired = BTreeMap::new();
+    if config.redistribute_connected {
+        for net in &config.connected_v4 {
+            let ext = AsExternalLsaV2 {
+                network_mask: net.netmask(),
+                external_type2: config.external_metric_type != 1,
+                metric: config.external_metric.min(LS_INFINITY),
+                forwarding_address: Ipv4Addr::UNSPECIFIED,
+                external_route_tag: 0,
+            };
+            if normal {
+                desired.insert((None, net.network()), (OPT_E, ext.clone()));
+            }
+            for &area in areas {
+                if config.area_type(area) != AreaType::Nssa {
+                    continue;
+                }
+                let fa = config
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.area == area && i.up && !i.passive)
+                    .find_map(|i| i.ipv4.map(|addr| addr.addr()))
+                    .unwrap_or(Ipv4Addr::UNSPECIFIED);
+                let options = if normal || fa.is_unspecified() {
+                    0
+                } else {
+                    ospf_wire::OPT_NP
+                };
+                desired.insert(
+                    (Some(area), net.network()),
+                    (
+                        options,
+                        AsExternalLsaV2 {
+                            forwarding_address: fa,
+                            ..ext.clone()
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    desired
+}
+
+pub(super) fn sync_externals(
     config: &EngineConfig,
     now_ms: u64,
     lsdb: &mut LsdbV2,
     out: &mut Vec<(Option<Ipv4Addr>, LsaV2)>,
+    spf: Option<&super::spf::SpfV2Output>,
 ) {
-    let mut active_ext_ids = BTreeSet::new();
-    if config.redistribute_connected {
-        for net in &config.connected_v4 {
-            let lsid = net.network();
-            active_ext_ids.insert(lsid);
-            let key = LsaKeyV2 {
-                ls_type: LS_TYPE_AS_EXTERNAL,
-                link_state_id: lsid,
-                advertising_router: config.router_id,
-            };
-            let seq = next_seq_for(lsdb, Ipv4Addr::UNSPECIFIED, &key);
-            let ext = LsaV2::new(
-                0,
-                OPT_E,
-                lsid,
-                config.router_id,
-                seq,
-                LsaBodyV2::AsExternal(AsExternalLsaV2 {
-                    network_mask: net.netmask(),
-                    external_type2: config.external_metric_type != 1,
-                    metric: config.external_metric.min(LS_INFINITY),
-                    forwarding_address: Ipv4Addr::UNSPECIFIED,
-                    external_route_tag: 0,
-                }),
-            );
-            lsdb.install(Ipv4Addr::UNSPECIFIED, ext.clone(), now_ms);
-            out.push((None, ext));
+    let areas = active_areas(config, false);
+    let normal = areas.iter().any(|a| !is_stub_area(config, *a));
+    let mut desired = local_externals(config, &areas, normal);
+    if normal && let Some(paths) = spf {
+        for (&area, db) in &lsdb.areas {
+            if config.area_type(area) != AreaType::Nssa
+                || !areas.contains(&area)
+                || paths
+                    .borders
+                    .iter()
+                    .any(|(a, r)| *a == area && *r > config.router_id)
+            {
+                continue;
+            }
+            for entry in db.values() {
+                let h = entry.lsa.header;
+                if h.ls_type != 7 || h.is_max_age() || h.options & ospf_wire::OPT_NP == 0 {
+                    continue;
+                }
+                if let LsaBodyV2::AsExternal(ext) = &entry.lsa.body
+                    && !ext.forwarding_address.is_unspecified()
+                    && paths
+                        .asbr_candidates
+                        .iter()
+                        .any(|r| r.source_area == area && r.asbr_id == h.advertising_router)
+                    && paths.summary_candidates.iter().any(|r| {
+                        r.source_area == area
+                            && (u32::from(ext.forwarding_address) & u32::from(r.mask))
+                                == u32::from(r.network)
+                    })
+                {
+                    desired
+                        .entry((None, h.link_state_id))
+                        .or_insert((OPT_E, ext.clone()));
+                }
+            }
         }
     }
-    let stale_ext_keys: Vec<LsaKeyV2> = lsdb
-        .as_external
-        .keys()
-        .filter(|k| {
-            k.advertising_router == config.router_id && !active_ext_ids.contains(&k.link_state_id)
+    let stale: Vec<_> = lsdb
+        .areas
+        .iter()
+        .flat_map(|(&a, db)| {
+            db.keys()
+                .filter(|k| k.ls_type == 7)
+                .map(move |k| (Some(a), *k))
         })
-        .copied()
+        .chain(lsdb.as_external.keys().map(|k| (None, *k)))
+        .filter(|(scope, k)| {
+            k.advertising_router == config.router_id
+                && !desired.contains_key(&(*scope, k.link_state_id))
+                && (scope.is_some()
+                    || spf.is_some()
+                    || !areas.iter().any(|a| config.area_type(*a) == AreaType::Nssa))
+        })
         .collect();
-    for key in stale_ext_keys {
-        if let Some(aged) = lsdb.premature_age(None, &key) {
-            out.push((None, aged));
+    for (scope, key) in stale {
+        if let Some(aged) = lsdb.premature_age(scope, &key) {
+            out.push((scope, aged));
         }
+    }
+    for ((scope, id), (opts, external)) in desired {
+        let area = scope.unwrap_or(Ipv4Addr::UNSPECIFIED);
+        let key = LsaKeyV2 {
+            ls_type: if scope.is_some() {
+                7
+            } else {
+                LS_TYPE_AS_EXTERNAL
+            },
+            link_state_id: id,
+            advertising_router: config.router_id,
+        };
+        let body = LsaBodyV2::AsExternal(external);
+        if lsdb.get(area, &key).is_some_and(|e| {
+            e.lsa.body == body
+                && e.lsa.header.options == opts
+                && e.lsa.header.ls_age < ospf_wire::LS_REFRESH_TIME
+        }) {
+            continue;
+        }
+        let mut lsa = LsaV2::new(
+            0,
+            opts,
+            id,
+            config.router_id,
+            next_seq_for(lsdb, area, &key),
+            body,
+        );
+        lsa.header.ls_type = key.ls_type;
+        lsa.finalize();
+        lsdb.install(area, lsa.clone(), now_ms);
+        out.push((scope, lsa));
     }
 }
 
@@ -266,15 +366,18 @@ pub fn originate_summary_lsas(
 
     let mut out = Vec::new();
     for &target_area in &areas {
-        let area_cfg = config.areas.iter().find(|a| a.id == target_area);
-        let (is_stub, no_summary, stub_default_cost) = match area_cfg.map(|a| a.area_type) {
-            Some(AreaType::Stub {
+        let (is_stub, no_summary, stub_default_cost) = match config.area_type(target_area) {
+            AreaType::Stub {
                 no_summary,
                 default_cost,
-            }) => (true, no_summary, default_cost),
+            } => (true, no_summary, default_cost),
             _ => (false, false, 1),
         };
-        let opts = if is_stub { 0 } else { OPT_E };
+        let opts = if is_stub_area(config, target_area) {
+            0
+        } else {
+            OPT_E
+        };
         let mut desired_keys = BTreeSet::new();
 
         // RFC 2328 §12.4.3: Stub area ABR originates default Summary-LSA (0.0.0.0/0).
@@ -320,9 +423,12 @@ pub fn originate_summary_lsas(
         }
 
         // Originate Type-4 ASBR-Summary-LSAs into non-stub areas (RFC 2328 §12.4.3).
-        if !is_stub {
+        if !is_stub_area(config, target_area) {
             for asbr in asbrs {
-                if asbr.source_area == target_area || asbr.asbr_id == config.router_id {
+                if is_stub_area(config, asbr.source_area)
+                    || asbr.source_area == target_area
+                    || asbr.asbr_id == config.router_id
+                {
                     continue;
                 }
                 if asbr.metric >= LS_INFINITY {

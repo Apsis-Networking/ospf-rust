@@ -433,6 +433,33 @@ fn multi_area_abr_summary_lsa_and_asbr_type4_routing() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn stub_area_blocks_external_lsas_and_receives_default_route() {
+    let bus = border_network(AreaType::Stub {
+        no_summary: false,
+        default_cost: 5,
+    });
+    check_stub(&bus);
+}
+
+#[test]
+fn nssa_type7_translation_and_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let bus = border_network(AreaType::Nssa);
+    let prefix = "198.51.100.0/24".parse::<IpNet>()?;
+    let inside = bus.routers["R3"].snapshot(bus.now_ms);
+    let outside = bus.routers["R1"].snapshot(bus.now_ms);
+    assert!(inside.lsdb.iter().any(|e| e.ls_type == 7));
+    assert!(!inside.lsdb.iter().any(|e| e.ls_type == 5));
+    assert!(!outside.lsdb.iter().any(|e| e.ls_type == 7));
+    assert!(
+        bus.routers["R2"]
+            .routes()
+            .iter()
+            .any(|r| r.prefix == prefix)
+    );
+    assert!(outside.routes.iter().any(|r| r.prefix == prefix));
+    Ok(())
+}
+
+fn border_network(area_type: AreaType) -> MultiNetBus {
     let mut bus = MultiNetBus::new();
     let area0 = Ipv4Addr::UNSPECIFIED;
     let area1 = Ipv4Addr::new(0, 0, 0, 1);
@@ -443,10 +470,7 @@ fn stub_area_blocks_external_lsas_and_receives_default_route() {
 
     let stub_cfg = AreaConfig {
         id: area1,
-        area_type: AreaType::Stub {
-            no_summary: false,
-            default_cost: 5,
-        },
+        area_type,
         ranges: vec![],
     };
 
@@ -502,6 +526,10 @@ fn stub_area_blocks_external_lsas_and_receives_default_route() {
             area: area1,
             spf_delay: fast_spf(),
             areas: vec![stub_cfg],
+            redistribute_connected: area_type == AreaType::Nssa,
+            connected_v4: vec![
+                Ipv4Net::new(Ipv4Addr::new(198, 51, 100, 0), 24).unwrap_or_default(),
+            ],
             interfaces: vec![
                 lo(r3, area1),
                 p2p(
@@ -524,6 +552,9 @@ fn stub_area_blocks_external_lsas_and_receives_default_route() {
         bus.step(100);
     }
 
+    bus
+}
+fn check_stub(bus: &MultiNetBus) {
     // R3 (stub area) must have NO Type-5 LSAs, and MUST have default route 0.0.0.0/0 (cost 10+5=15)
     let r3_snap = bus.routers["R3"].snapshot(bus.now_ms);
     assert!(

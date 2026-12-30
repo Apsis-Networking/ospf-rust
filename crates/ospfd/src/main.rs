@@ -119,6 +119,7 @@ fn map_areas_and_vlinks(file_cfg: &OspfConfig) -> (Vec<AreaConfig>, Vec<VirtualL
         .map(|a| AreaConfig {
             id: a.id,
             area_type: match a.area_type {
+                ConfigAreaType::Nssa => AreaType::Nssa,
                 ConfigAreaType::Normal => AreaType::Normal,
                 ConfigAreaType::Stub {
                     no_summary,
