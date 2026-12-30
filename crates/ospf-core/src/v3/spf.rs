@@ -34,7 +34,7 @@ pub fn compute_spf_v3(
                 router_lsas.insert(lsa.header.advertising_router, lsa);
             }
             LsaBodyV3::IntraAreaPrefix(_) => prefix_lsas.push(lsa),
-            LsaBodyV3::Link(_) | LsaBodyV3::Unknown(_) => {}
+            _ => {}
         }
     }
 

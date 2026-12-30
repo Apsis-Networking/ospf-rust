@@ -28,8 +28,8 @@ is present in the daemon.
 | RFC 8405 | IETF SPF delay backoff algorithm | Implemented |
 | RFC 5340 | OSPFv3 IPv6 packet & LSA codecs (0x2001/0x0008/0x2009) | Implemented |
 | RFC 5340 §4 | OSPFv3 LSDB, SPF, and IPv6 FIB installation | Partial |
-| RFC 5340 §4 | OSPFv3 broadcast/DR/BDR and Network-LSA (0x2002) | Unimplemented |
-| RFC 5340 §4 | OSPFv3 Inter-Area-Prefix (0x2003), Inter-Area-Router (0x2004), AS-External (0x4005), and NSSA (0x2007) LSAs | Unimplemented |
+| RFC 5340 §4 | OSPFv3 broadcast/DR/BDR and Network-LSA (0x2002) | Partial |
+| RFC 5340 §4 | OSPFv3 Inter-Area-Prefix (0x2003), Inter-Area-Router (0x2004), AS-External (0x4005), and NSSA (0x2007) LSAs | Partial |
 | RFC 5340 §4 | OSPFv3 multiple areas, ABR/ASBR behavior, and external redistribution | Unimplemented |
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
@@ -53,3 +53,4 @@ is present in the daemon.
 ## Scope of partial implementations
 
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
+- RFC 5340 Network, Inter-Area-Prefix, Inter-Area-Router, AS-External and NSSA LSAs have wire codecs. Election, origination and route calculation for these types remain open.

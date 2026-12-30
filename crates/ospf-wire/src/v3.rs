@@ -229,7 +229,7 @@ impl OspfV3Prefix {
         out.push(self.prefix_len);
         out.push(self.prefix_options);
         out.extend_from_slice(&self.metric.to_be_bytes());
-        let words = usize::from(self.prefix_len).div_ceil(32);
+        let words = usize::from(self.prefix_len.min(128)).div_ceil(32);
         let octets = self.address.octets();
         out.extend_from_slice(&octets[..words * 4]);
     }
@@ -322,9 +322,162 @@ pub struct IntraAreaPrefixLsaV3 {
     pub prefixes: Vec<OspfV3Prefix>,
 }
 
+/// Inter-area prefix advertisement.
+pub const LSA_V3_INTER_PREFIX: u16 = 0x2003;
+/// Inter-area ASBR advertisement.
+pub const LSA_V3_INTER_ROUTER: u16 = 0x2004;
+/// NSSA external advertisement.
+pub const LSA_V3_NSSA: u16 = 0x2007;
+const MASK: u32 = 0x00ff_ffff;
+
+/// External prefix shared by AS-external and NSSA LSAs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExternalV3 {
+    /// Destination.
+    pub prefix: OspfV3Prefix,
+    /// External cost.
+    pub metric: u32,
+    /// E-bit.
+    pub type2: bool,
+    /// Optional forwarding address.
+    pub forwarding: Option<Ipv6Addr>,
+    /// Optional route tag.
+    pub tag: Option<u32>,
+    /// Optional referenced LS type and ID.
+    pub reference: Option<(u16, u32)>,
+}
+
+impl ExternalV3 {
+    fn encode(self, out: &mut Vec<u8>) {
+        let flags = (u32::from(self.type2) << 26)
+            | (u32::from(self.forwarding.is_some()) << 25)
+            | (u32::from(self.tag.is_some()) << 24);
+        out.extend((flags | (self.metric & MASK)).to_be_bytes());
+        OspfV3Prefix {
+            metric: self.reference.map_or(0, |r| r.0),
+            ..self.prefix
+        }
+        .encode_into(out);
+        if let Some(ip) = self.forwarding {
+            out.extend(ip.octets());
+        }
+        if let Some(tag) = self.tag {
+            out.extend(tag.to_be_bytes());
+        }
+        if let Some((_, id)) = self.reference {
+            out.extend(id.to_be_bytes());
+        }
+    }
+}
+
+fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], WireError> {
+    data.split_first_chunk::<N>()
+        .map(|(value, rest)| {
+            *data = rest;
+            value
+        })
+        .copied()
+        .ok_or(WireError::Truncated {
+            context: "OSPFv3 routing LSA",
+            needed: N,
+            actual: data.len(),
+        })
+}
+
+fn routing_body(ty: u16, mut data: &[u8]) -> Result<LsaBodyV3, WireError> {
+    let word = u32::from_be_bytes(take(&mut data)?);
+    let metric = word & MASK;
+    let body = match ty {
+        LSA_V3_NETWORK => {
+            let mut routers = vec![Ipv4Addr::from(take::<4>(&mut data)?)];
+            while !data.is_empty() {
+                routers.push(Ipv4Addr::from(take::<4>(&mut data)?));
+            }
+            LsaBodyV3::Network {
+                options: metric,
+                routers,
+            }
+        }
+        LSA_V3_INTER_ROUTER => LsaBodyV3::InterRouter {
+            options: metric,
+            metric: u32::from_be_bytes(take(&mut data)?) & MASK,
+            router: Ipv4Addr::from(take::<4>(&mut data)?),
+        },
+        _ => {
+            let (mut prefix, n) = OspfV3Prefix::decode(data)?;
+            data = &data[n..];
+            let reference_type = prefix.metric;
+            prefix.metric = 0;
+            if ty == LSA_V3_INTER_PREFIX {
+                LsaBodyV3::InterPrefix { prefix, metric }
+            } else {
+                let ext = ExternalV3 {
+                    prefix,
+                    metric,
+                    type2: word & (1 << 26) != 0,
+                    forwarding: if word & (1 << 25) != 0 {
+                        Some(Ipv6Addr::from(take::<16>(&mut data)?))
+                    } else {
+                        None
+                    },
+                    tag: if word & (1 << 24) != 0 {
+                        Some(u32::from_be_bytes(take(&mut data)?))
+                    } else {
+                        None
+                    },
+                    reference: if reference_type != 0 {
+                        Some((reference_type, u32::from_be_bytes(take(&mut data)?)))
+                    } else {
+                        None
+                    },
+                };
+                if ty == LSA_V3_NSSA {
+                    LsaBodyV3::Nssa(ext)
+                } else {
+                    LsaBodyV3::External(ext)
+                }
+            }
+        }
+    };
+    if !data.is_empty() {
+        return Err(WireError::InvalidLsaLength {
+            declared: 0,
+            remaining: data.len(),
+        });
+    }
+    Ok(body)
+}
+
 /// OSPFv3 LSA body variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LsaBodyV3 {
+    /// Broadcast transit network.
+    Network {
+        /// Network options.
+        options: u32,
+        /// Attached router IDs.
+        routers: Vec<Ipv4Addr>,
+    },
+    /// Network summary.
+    InterPrefix {
+        /// Destination.
+        prefix: OspfV3Prefix,
+        /// Cost to prefix.
+        metric: u32,
+    },
+    /// ASBR summary.
+    InterRouter {
+        /// Destination router.
+        router: Ipv4Addr,
+        /// Destination options.
+        options: u32,
+        /// Internal cost.
+        metric: u32,
+    },
+    /// AS-wide external.
+    External(ExternalV3),
+    /// NSSA-local external.
+    Nssa(ExternalV3),
     /// Router-LSA (`0x2001`).
     Router(RouterLsaV3),
     /// Link-LSA (`0x0008`).
@@ -358,7 +511,12 @@ impl LsaV3 {
             LsaBodyV3::Router(_) => LSA_V3_ROUTER,
             LsaBodyV3::Link(_) => LSA_V3_LINK,
             LsaBodyV3::IntraAreaPrefix(_) => LSA_V3_INTRA_AREA_PREFIX,
-            LsaBodyV3::Unknown(_) => LSA_V3_AS_EXTERNAL,
+            LsaBodyV3::Network { .. } => LSA_V3_NETWORK,
+            LsaBodyV3::InterPrefix { .. } => LSA_V3_INTER_PREFIX,
+            LsaBodyV3::InterRouter { .. } => LSA_V3_INTER_ROUTER,
+            LsaBodyV3::External(_) => LSA_V3_AS_EXTERNAL,
+            LsaBodyV3::Nssa(_) => LSA_V3_NSSA,
+            LsaBodyV3::Unknown(_) => 0,
         };
         let mut lsa = Self {
             header: LsaHeaderV3 {
@@ -431,6 +589,30 @@ impl LsaV3 {
                     prefix.encode_into(out);
                 }
             }
+            LsaBodyV3::Network { options, routers } => {
+                out.extend((options & MASK).to_be_bytes());
+                for r in routers {
+                    out.extend(r.octets());
+                }
+            }
+            LsaBodyV3::InterPrefix { prefix, metric } => {
+                out.extend((metric & MASK).to_be_bytes());
+                OspfV3Prefix {
+                    metric: 0,
+                    ..*prefix
+                }
+                .encode_into(out);
+            }
+            LsaBodyV3::InterRouter {
+                options,
+                router,
+                metric,
+            } => {
+                out.extend((options & MASK).to_be_bytes());
+                out.extend((metric & MASK).to_be_bytes());
+                out.extend(router.octets());
+            }
+            LsaBodyV3::External(e) | LsaBodyV3::Nssa(e) => e.encode(out),
             LsaBodyV3::Unknown(bytes) => out.extend_from_slice(bytes),
         }
     }
@@ -465,6 +647,8 @@ impl LsaV3 {
             LSA_V3_INTRA_AREA_PREFIX => {
                 LsaBodyV3::IntraAreaPrefix(decode_intra_area_prefix_v3(payload)?)
             }
+            LSA_V3_NETWORK | LSA_V3_INTER_PREFIX | LSA_V3_INTER_ROUTER | LSA_V3_NSSA
+            | LSA_V3_AS_EXTERNAL => routing_body(header.ls_type, payload)?,
             _ => LsaBodyV3::Unknown(payload.to_vec()),
         };
         Ok((Self { header, body }, len))
@@ -768,4 +952,63 @@ fn decode_lsack_v3(buf: &[u8]) -> Result<Vec<LsaHeaderV3>, WireError> {
         offset += LsaHeaderV3::LEN;
     }
     Ok(headers)
+}
+
+#[test]
+fn routing_lsas_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    let rid = Ipv4Addr::LOCALHOST;
+    let prefix = OspfV3Prefix {
+        address: "2001:db8::".parse()?,
+        prefix_len: 48,
+        prefix_options: 0,
+        metric: 0,
+    };
+    let ext = ExternalV3 {
+        prefix,
+        metric: 65540,
+        type2: true,
+        forwarding: Some("2001:db8::1".parse()?),
+        tag: Some(44),
+        reference: Some((0x2001, 10)),
+    };
+    for (ty, body) in [
+        (
+            0x2002,
+            LsaBodyV3::Network {
+                options: 19,
+                routers: vec![rid, Ipv4Addr::from(2)],
+            },
+        ),
+        (
+            0x2003,
+            LsaBodyV3::InterPrefix {
+                prefix,
+                metric: 70000,
+            },
+        ),
+        (
+            0x2004,
+            LsaBodyV3::InterRouter {
+                router: rid,
+                options: 19,
+                metric: 3,
+            },
+        ),
+        (0x4005, LsaBodyV3::External(ext)),
+        (0x2007, LsaBodyV3::Nssa(ext)),
+    ] {
+        let lsa = LsaV3::new(0, 7, rid, 1, body);
+        let mut bytes = Vec::new();
+        lsa.encode_into(&mut bytes);
+        assert_eq!(lsa.header.ls_type, ty);
+        assert_eq!(LsaV3::decode(&bytes)?.0, lsa);
+        for n in 0..bytes.len() {
+            assert!(LsaV3::decode(&bytes[..n]).is_err());
+        }
+        if ty == 0x4005 {
+            assert_eq!(bytes[20], 7);
+            assert_eq!(&bytes[26..28], &[32, 1]);
+        }
+    }
+    Ok(())
 }
