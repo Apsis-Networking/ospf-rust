@@ -97,6 +97,9 @@ fn validate_interfaces(cfg: &OspfConfig) -> Result<(), ConfigError> {
                 "auth_v3 requires ipv6, a key, an absolute epoch_file and no ipsec_reqid".into(),
             ));
         }
+        if let Some(at) = &iface.auth_v3 {
+            at.validate()?;
+        }
         if iface.ipsec_reqid.is_some() && !cfg.ipv6 {
             return Err(ConfigError::Validation("ipsec_reqid requires ipv6".into()));
         }

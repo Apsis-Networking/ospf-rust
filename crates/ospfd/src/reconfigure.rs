@@ -27,10 +27,8 @@ impl Active {
         let mut next = Sockets::bind(&cfg, file)?;
         next.open_associations(file)?;
         for (name, auth) in &mut next.auth {
-            if let Some(old) = sockets.auth.get_mut(name)
-                && old.id == auth.id
-            {
-                auth.received = std::mem::take(&mut old.received);
+            if let Some(old) = sockets.auth.get_mut(name) {
+                auth.inherit(old);
             }
         }
         let security_changed = file.interfaces.iter().any(|i| {

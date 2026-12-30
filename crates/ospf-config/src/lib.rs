@@ -1,6 +1,8 @@
 //! Declarative YAML/JSON configuration schema and validator for `ospfd`.
 
+mod trailer;
 mod validate;
+pub use trailer::{Lifetime, ScheduledKey, TrailerConfig};
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -217,25 +219,6 @@ const fn default_external_metric_type() -> u8 {
 }
 const fn default_external_metric() -> u32 {
     20
-}
-
-/// RFC 7166 HMAC-SHA-256 association.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TrailerConfig {
-    /// Security association identifier.
-    pub sa_id: u16,
-    /// Shared secret.
-    pub key: String,
-    /// Dedicated persistent sequence generation file.
-    pub epoch_file: std::path::PathBuf,
-}
-impl std::fmt::Debug for TrailerConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TrailerConfig")
-            .field("sa_id", &self.sa_id)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Per-interface OSPF configuration block.

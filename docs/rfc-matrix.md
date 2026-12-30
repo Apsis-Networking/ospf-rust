@@ -34,7 +34,7 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
 | RFC 4552 | OSPFv3 IPsec authentication with operator-provisioned ESP transport SAs | Implemented |
-| RFC 7166 | OSPFv3 Authentication Trailer | Partial |
+| RFC 7166 | OSPFv3 Authentication Trailer with HMAC-SHA-256 and timed SA rollover | Implemented |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
 | RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Implemented |
 | RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Partial |
@@ -54,5 +54,4 @@ is present in the daemon.
 ## Scope of partial implementations
 
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
-- RFC 7166 supports one HMAC-SHA-256 association per link, authenticated source addresses, per-type replay checks and persistent transmit epochs. Timed key rollover and multiple simultaneous receive keys remain open.
 - Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.

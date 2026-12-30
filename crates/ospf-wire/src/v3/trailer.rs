@@ -41,6 +41,14 @@ fn options_index(ty: u8) -> Option<usize> {
 }
 
 impl TrailerKey {
+    /// Read the untrusted fixed-length SHA-256 trailer ID for key selection.
+    /// The selected key must still verify the complete packet.
+    #[must_use]
+    pub fn association_id(bytes: &[u8]) -> Option<u16> {
+        let at = bytes.get(bytes.len().checked_sub(48)?..)?;
+        Some(u16::from_be_bytes([at[6], at[7]]))
+    }
+
     /// Prepare a protocol-specific key per RFC 7166 section 4.5.
     #[must_use]
     pub fn new(id: u16, key: &[u8]) -> Self {

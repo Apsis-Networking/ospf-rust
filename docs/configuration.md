@@ -150,3 +150,27 @@ Each entry under `areas[].ranges` takes an IPv4 or IPv6 `prefix` and an
 optional `advertise` flag. The most specific covering range applies in the
 source area. The ABR advertises the range at its highest component cost.
 Set `advertise: false` to suppress the covered prefixes.
+
+### Timed OSPFv3 key rollover
+
+Within `auth_v3`, use `lifetime` on the primary key and add replacements
+under `additional_keys`. Each replacement has a unique `sa_id`, a `key`
+and a `lifetime`. Specify times as UTC Unix seconds. Starts are inclusive
+and default to zero. Stops are exclusive and default to no expiry.
+
+```yaml
+auth_v3:
+  sa_id: 1
+  key: replace-first-secret
+  epoch_file: /var/lib/ospfd/lan.epoch
+  lifetime: {stop_generate: 1900000000, stop_accept: 1900000300}
+  additional_keys:
+    - sa_id: 2
+      key: replace-second-secret
+      lifetime: {start_accept: 1899999700, start_generate: 1900000000}
+```
+
+Keep router clocks synchronized. The newest active signing key wins during
+overlap. Receive windows must include their signing windows. Signing windows
+must have continuous coverage through the last key. The daemon stops sending
+on the link when no signing key is valid.
