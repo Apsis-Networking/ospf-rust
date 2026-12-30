@@ -242,6 +242,14 @@ impl RawOspfV6Socket {
             context: format!("enable IPv6 destination metadata on {iface}"),
             source,
         })?;
+        setsockopt(&sock, sockopt::Ipv6RecvHopLimit, &true).map_err(|source| NetError::Nix {
+            context: format!("enable IPv6 hop limit on {iface}"),
+            source,
+        })?;
+        sock.set_unicast_hops_v6(1).map_err(|source| NetError::Io {
+            context: format!("set IPv6 unicast hops on {iface}"),
+            source,
+        })?;
         sock.set_multicast_loop_v6(false)
             .map_err(|source| NetError::Io {
                 context: format!("disable v6 multicast loop on {iface}"),
@@ -327,7 +335,7 @@ impl RawOspfV6Socket {
     /// Returns [`NetError`] on socket receive failure.
     pub async fn recv_with_destination(&self) -> Result<(Ipv6Addr, Ipv6Addr, Vec<u8>), NetError> {
         use nix::sys::socket::recvmsg;
-        let mut control = nix::cmsg_space!(nix::libc::in6_pktinfo);
+        let mut control = nix::cmsg_space!(nix::libc::in6_pktinfo, i32);
         let mut buf = vec![0u8; 4096];
         loop {
             let mut guard = self.inner.readable().await.map_err(|source| NetError::Io {
@@ -344,13 +352,13 @@ impl RawOspfV6Socket {
                     Some(&mut control),
                     MsgFlags::empty(),
                 )?;
-                let dst = packet_destination(msg.cmsgs()?)?;
+                let dst = packet_destination(msg.cmsgs()?).ok();
                 Ok((msg.bytes, msg.address, dst))
             }) {
-                Ok(Ok((n, Some(peer), dst))) => {
+                Ok(Ok((n, Some(peer), Some(dst)))) if peer.ip().is_unicast_link_local() => {
                     return Ok((peer.ip(), dst, buf[..n].to_vec()));
                 }
-                Ok(Ok((_, None, _))) | Err(_) => {}
+                Ok(Ok(_)) | Err(_) => {}
                 Ok(Err(source)) => {
                     return Err(NetError::Io {
                         context: format!("recv OSPFv3 on {}", self.iface),
@@ -363,16 +371,21 @@ impl RawOspfV6Socket {
 }
 
 fn packet_destination(
-    mut messages: impl Iterator<Item = ControlMessageOwned>,
+    messages: impl Iterator<Item = ControlMessageOwned>,
 ) -> std::io::Result<Ipv6Addr> {
-    messages
-        .find_map(|message| match message {
+    let mut dst = None;
+    let mut limit = None;
+    for message in messages {
+        match message {
             ControlMessageOwned::Ipv6PacketInfo(info) => {
-                Some(Ipv6Addr::from(info.ipi6_addr.s6_addr))
+                dst = Some(Ipv6Addr::from(info.ipi6_addr.s6_addr));
             }
-            _ => None,
-        })
-        .ok_or_else(|| std::io::Error::other("missing IPV6_PKTINFO"))
+            ControlMessageOwned::Ipv6HopLimit(hops) => limit = Some(hops),
+            _ => {}
+        }
+    }
+    dst.filter(|_| limit == Some(1))
+        .ok_or_else(|| std::io::Error::other("missing destination or invalid IPv6 hop limit"))
 }
 
 #[cfg(test)]
@@ -389,7 +402,16 @@ mod tests {
                 },
                 ipi6_ifindex: 2,
             });
-            assert_eq!(packet_destination(std::iter::once(info)).ok(), Some(dst));
+            assert!(packet_destination(std::iter::once(info.clone())).is_err());
+            for hops in [1, 2, 255] {
+                assert_eq!(
+                    packet_destination(
+                        [ControlMessageOwned::Ipv6HopLimit(hops), info.clone()].into_iter()
+                    )
+                    .ok(),
+                    (hops == 1).then_some(dst)
+                );
+            }
         }
         assert!(packet_destination(std::iter::empty()).is_err());
     }

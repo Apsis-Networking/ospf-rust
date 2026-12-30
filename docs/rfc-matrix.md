@@ -35,7 +35,7 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
 | RFC 4552 / RFC 7166 | OSPFv3 IPsec authentication | Unimplemented |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
-| RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Unimplemented |
+| RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Implemented |
 | RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Unimplemented |
 
 ## Operational and Security Hardening (Not RFC Compliance)

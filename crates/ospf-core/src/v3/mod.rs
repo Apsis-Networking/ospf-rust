@@ -188,6 +188,14 @@ impl V3Engine {
         actions: &mut Vec<OspfAction>,
     ) -> bool {
         let (src, dst) = addrs;
+        if !src.is_unicast_link_local()
+            || Some(src) == iface.ipv6_link_local
+            || (Some(dst) != iface.ipv6_link_local
+                && dst != ALL_SPF_ROUTERS_V6
+                && dst != ospf_wire::ALL_DR_ROUTERS_V6)
+        {
+            return false;
+        }
         if !config.ipv6_enabled || !iface.up || iface.passive {
             return false;
         }
