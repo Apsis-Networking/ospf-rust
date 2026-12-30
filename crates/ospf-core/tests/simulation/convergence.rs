@@ -371,3 +371,45 @@ fn v2_lost_adjacency_after_request() -> Result {
     assert!(r.iter().all(|r| !matches!(r.prefix, IpNet::V4(_))), "{r:?}");
     Ok(())
 }
+
+#[test]
+fn independent_area_retransmits() -> Result {
+    use ospf_core::v2::{flooding::process_received_lsas, lsdb::LsdbV2, neighbor::NeighborV2};
+    let mut db = LsdbV2::default();
+    let orig = Ipv4Addr::from(2);
+    let rid = Ipv4Addr::from(3);
+    let lsa = LsaV2::new(
+        0,
+        2,
+        orig,
+        orig,
+        1,
+        LsaBodyV2::Router(RouterLsaV2 {
+            flags: 1,
+            links: vec![],
+        }),
+    );
+    let key = lsa.header.key();
+    db.install(Ipv4Addr::from(1), lsa.clone(), 0);
+    let mut n = NeighborV2::new(rid, "10.1.1.3".parse()?, 0, 20);
+    n.state = NeighborState::Full;
+    n.ls_rxmt_list.insert(key, (lsa.clone(), 5000));
+    let mut neighbors = BTreeMap::from([(("area1".into(), rid), n)]);
+    let _ = process_received_lsas(
+        Ipv4Addr::from(1),
+        Ipv4Addr::UNSPECIFIED,
+        false,
+        "area0",
+        orig,
+        vec![lsa],
+        2000,
+        &mut db,
+        &mut neighbors,
+    );
+    assert!(
+        neighbors[&("area1".into(), rid)]
+            .ls_rxmt_list
+            .contains_key(&key)
+    );
+    Ok(())
+}

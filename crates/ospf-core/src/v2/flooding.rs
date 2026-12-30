@@ -98,11 +98,10 @@ pub fn process_received_lsas(
                 out.to_flood.push((scope_area, lsa));
                 out.lsdb_changed = true;
 
-                // Remove from all neighbors' request lists if satisfied, and from rxmt lists.
-                for nbr in neighbors.values_mut() {
-                    nbr.ls_rxmt_list.remove(&key);
-                }
+                // Scoped flooding replaces pending copies for other eligible
+                // neighbors. Only the sender is excluded from that pass.
                 if let Some(nbr) = neighbors.get_mut(&nbr_key) {
+                    nbr.ls_rxmt_list.remove(&key);
                     nbr.ls_request_list.remove(&key);
                 }
             }
