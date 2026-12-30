@@ -67,10 +67,15 @@ interfaces:
 | `router_id` | IPv4 string | Yes | — | 32-bit OSPF Router ID. Must not be `0.0.0.0`. |
 | `area` | IPv4 string | No | `0.0.0.0` | Default OSPF area ID for interfaces that do not override `area`. |
 | `ipv6` | bool | No | `false` | Enable OSPFv3 (RFC 5340) alongside OSPFv2 (RFC 2328). |
-| `redistribute_connected` | bool | No | `true` | Advertise connected prefixes as AS-External LSAs. |
+| `redistribute_connected` | bool | No | `true` | Advertise connected non-OSPF prefixes as AS-External LSAs. |
+| `external_metric_type` | `u8` (`1` or `2`) | No | `2` | External metric type for redistributed routes. |
+| `external_metric` | `u32` (24-bit) | No | `20` | External metric value for redistributed routes. |
+| `rfc1583_compatibility` | bool | No | `false` | Enable RFC 1583 AS-External cost compatibility (RFC 2328 §16.4.1). |
 | `hello_interval` | `u16` (seconds) | No | `2` | Default Hello interval. Must be `>= 1`. |
 | `dead_interval` | `u32` (seconds) | No | `6` | Default Router Dead interval. Must be strictly greater than `hello_interval`. |
 | `spf_delay` | object | No | See below | IETF RFC 8405 SPF delay backoff timers. |
+| `areas` | list | No | `[]` | Per-area settings (stub areas, `no_summary`, default cost, ABR address ranges). |
+| `virtual_links` | list | No | `[]` | RFC 2328 §15 virtual links (`transit_area`, `neighbor_router_id`, timers, `auth`). |
 | `interfaces` | list | Yes | — | Non-empty list of participating Linux interfaces. Names must be unique. |
 
 ## `spf_delay` Fields (RFC 8405)
@@ -92,9 +97,14 @@ interfaces:
 | `cost` | `u16` | No | `10` | OSPF interface metric. Must be `>= 1` on non-passive interfaces. |
 | `hello_interval` | `u16` (seconds) | No | Top-level `hello_interval` | Per-interface Hello interval override. |
 | `dead_interval` | `u32` (seconds) | No | Top-level `dead_interval` | Per-interface Dead interval override. Must be `> hello_interval`. |
-| `priority` | `u8` | No | `1` | Router priority for broadcast DR/BDR election (`0` = ineligible). |
-| `network_type` | enum | No | `point-to-point` | Either `point-to-point` or `broadcast`. |
+| `retransmit_interval` | `u16` (seconds) | No | `5` | LSA/DBD/LSR retransmission interval (`RxmtInterval`). |
+| `transmit_delay` | `u16` (seconds) | No | `1` | Interface transit delay added to LSA age (`InfTransDelay`). |
+| `poll_interval` | `u32` (seconds) | No | `120` | NBMA poll interval for down neighbors. |
+| `priority` | `u8` | No | `1` | Router priority for broadcast/NBMA DR/BDR election (`0` = ineligible). |
+| `network_type` | enum | No | `point-to-point` | `point-to-point`, `broadcast`, `nbma`, `point-to-multipoint`, or `loopback`. |
 | `passive` | bool | No | `false` | Advertise the interface subnet as a stub without sending or accepting Hellos (typical for `lo`). |
+| `auth` | object | No | `null` | OSPFv2 authentication (`{ type: null }`, `{ type: simple, password: ... }`, or `{ type: md5, key_id: ..., key: ... }`). |
+| `neighbors` | list of IPv4 | No | `[]` | Static neighbor IPv4 addresses for NBMA or Point-to-Multipoint links. |
 
 ---
 

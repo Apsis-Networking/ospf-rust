@@ -7,24 +7,24 @@ is present in the daemon.
 | RFC / Section | Feature | Status |
 | :--- | :--- | :--- |
 | RFC 2328 §A.3 | OSPFv2 packet header, Hello, DBD, LSR, LSU, LSAck codecs | Implemented |
-| RFC 2328 §A.4 | Router-LSA (1), Network-LSA (2), Summary-LSA (3), AS-External-LSA (5) codecs | Implemented |
+| RFC 2328 §A.4 | Router-LSA (1), Network-LSA (2), Summary-LSA (3/4), AS-External-LSA (5) codecs | Implemented |
 | RFC 1008 | Fletcher-16 LSA checksum | Implemented |
-| RFC 2328 §9, §10 | Interface & Neighbor FSM (Down → Init → 2-Way → ExStart → Exchange → Loading → Full) | Partial |
-| RFC 2328 §10 | Complete Neighbor FSM events/actions (`TwoWay`, `AdjOK`, `NegotiationDone`, `SequenceNumberMismatch`, retransmission) | Unimplemented |
-| RFC 2328 §9.4 | Broadcast DR/BDR election and adjacency eligibility rules | Unimplemented |
-| RFC 2328 §12.4.2 | Network-LSA origination | Unimplemented |
-| RFC 2328 §3, §12.4.3, §16.2 | Multi-area routing, ABR behavior, Summary-LSA origination and processing | Unimplemented |
-| RFC 2328 §3.6 | Stub areas | Unimplemented |
-| RFC 2328 §15 | Virtual links | Unimplemented |
+| RFC 2328 §9, §10 | Interface & Neighbor FSM (Down → Attempt → Init → 2-Way → ExStart → Exchange → Loading → Full) | Implemented |
+| RFC 2328 §10 | Complete Neighbor FSM events/actions (`TwoWay`, `AdjOK`, `NegotiationDone`, `SequenceNumberMismatch`, retransmission) | Implemented |
+| RFC 2328 §9.4 | Broadcast DR/BDR election and adjacency eligibility rules | Implemented |
+| RFC 2328 §12.4.2 | Network-LSA origination | Implemented |
+| RFC 2328 §3, §12.4.3, §16.2 | Multi-area routing, ABR behavior, Summary-LSA origination and processing | Implemented |
+| RFC 2328 §3.6 | Stub areas | Implemented |
+| RFC 2328 §15 | Virtual links | Implemented |
 | RFC 3101 | NSSA areas and Type-7 LSAs | Unimplemented |
-| RFC 2328 §12.4.4 | AS-External redistribution of connected routes | Unimplemented |
-| RFC 2328 §16.4 | AS-External forwarding-address handling and Type-2 metric tie-breaking | Unimplemented |
-| RFC 2328 §13 | Reliable flooding: LSAck processing, retransmission lists, MaxAge propagation/flush | Unimplemented |
-| RFC 2328 §14 | LSA refresh (`LSRefreshTime`) and premature aging | Unimplemented |
-| RFC 2328 Appendix D | OSPFv2 authentication (AuType 1 simple, AuType 2 MD5) | Unimplemented |
-| RFC 2328 §9 | Point-to-multipoint and NBMA interface support | Unimplemented |
-| RFC 2328 §12, §13 | LSDB aging, MaxAge flush, reliable flooding, LSAck | Partial |
-| RFC 2328 §16 | Dijkstra SPF with ECMP & sorted-vector RIB diff | Partial |
+| RFC 2328 §12.4.4 | AS-External redistribution of connected routes | Implemented |
+| RFC 2328 §16.4 | AS-External forwarding-address handling and Type-2 metric tie-breaking | Implemented |
+| RFC 2328 §13 | Reliable flooding: LSAck processing, retransmission lists, MaxAge propagation/flush | Implemented |
+| RFC 2328 §14 | LSA refresh (`LSRefreshTime`) and premature aging | Implemented |
+| RFC 2328 Appendix D | OSPFv2 authentication (AuType 1 simple, AuType 2 MD5) | Implemented |
+| RFC 2328 §9 | Point-to-multipoint and NBMA interface support | Implemented |
+| RFC 2328 §12, §13 | LSDB aging, MaxAge flush, reliable flooding, LSAck | Implemented |
+| RFC 2328 §16 | Dijkstra SPF with ECMP & sorted-vector RIB diff | Implemented |
 | RFC 8405 | IETF SPF delay backoff algorithm | Implemented |
 | RFC 5340 | OSPFv3 IPv6 packet & LSA codecs (0x2001/0x0008/0x2009) | Implemented |
 | RFC 5340 §4 | OSPFv3 LSDB, SPF, and IPv6 FIB installation | Partial |
@@ -34,7 +34,8 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Unimplemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Unimplemented |
 | RFC 4552 / RFC 7166 | OSPFv3 IPsec authentication | Unimplemented |
-| RFC 2328 / RFC 5340 | Incoming TTL/hop-limit=1 and on-link source validation | Unimplemented |
+| RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
+| RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Unimplemented |
 | RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Unimplemented |
 
 ## Operational and Security Hardening (Not RFC Compliance)
