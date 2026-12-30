@@ -165,6 +165,28 @@ impl RtnetlinkFibBackend {
         Ok(map)
     }
 
+    fn multipath(
+        entry: &RouteEntry,
+        if_map: &BTreeMap<String, u32>,
+    ) -> Result<Vec<RouteNextHop>, NetError> {
+        let mut hops = Vec::with_capacity(entry.nexthops.len());
+        for nh in &entry.nexthops {
+            let if_idx = *if_map
+                .get(&nh.interface)
+                .ok_or_else(|| NetError::InterfaceNotFound(nh.interface.clone()))?;
+            let mut rnh = RouteNextHop::default();
+            rnh.interface_index = if_idx;
+            if let Some(gw) = nh.gateway {
+                rnh.attributes.push(RouteAttribute::Gateway(match gw {
+                    IpAddr::V4(ip) => RouteAddress::Inet(ip),
+                    IpAddr::V6(ip) => RouteAddress::Inet6(ip),
+                }));
+            }
+            hops.push(rnh);
+        }
+        Ok(hops)
+    }
+
     fn build_route_message(
         entry: &RouteEntry,
         if_map: &BTreeMap<String, u32>,
@@ -186,20 +208,7 @@ impl RtnetlinkFibBackend {
                         builder = builder.gateway(gw);
                     }
                 } else if entry.nexthops.len() > 1 {
-                    let mut hops = Vec::with_capacity(entry.nexthops.len());
-                    for nh in &entry.nexthops {
-                        let if_idx = *if_map
-                            .get(&nh.interface)
-                            .ok_or_else(|| NetError::InterfaceNotFound(nh.interface.clone()))?;
-                        let mut rnh = RouteNextHop::default();
-                        rnh.interface_index = if_idx;
-                        if let Some(IpAddr::V4(gw)) = nh.gateway {
-                            rnh.attributes
-                                .push(RouteAttribute::Gateway(RouteAddress::Inet(gw)));
-                        }
-                        hops.push(rnh);
-                    }
-                    builder = builder.multipath(hops);
+                    builder = builder.multipath(Self::multipath(entry, if_map)?);
                 }
                 Ok(builder.build())
             }
@@ -208,7 +217,9 @@ impl RtnetlinkFibBackend {
                     .destination_prefix(v6.network(), v6.prefix_len())
                     .protocol(proto)
                     .priority(entry.metric);
-                if let Some(nh) = entry.nexthops.first() {
+                if entry.nexthops.len() > 1 {
+                    builder = builder.multipath(Self::multipath(entry, if_map)?);
+                } else if let Some(nh) = entry.nexthops.first() {
                     let if_idx = *if_map
                         .get(&nh.interface)
                         .ok_or_else(|| NetError::InterfaceNotFound(nh.interface.clone()))?;
@@ -349,6 +360,36 @@ pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>
     }
 
     Ok(by_idx.into_values().collect())
+}
+
+#[test]
+fn ipv6_ecmp_preserves_link_local_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let indices = BTreeMap::from([("a".to_owned(), 3), ("b".to_owned(), 5)]);
+    let gateway = "fe80::1".parse::<Ipv6Addr>()?;
+    let entry = RouteEntry {
+        prefix: "2001:db8::/64".parse()?,
+        metric: 30,
+        nexthops: indices
+            .keys()
+            .map(|name| ospf_core::Nexthop {
+                interface: name.clone(),
+                gateway: Some(IpAddr::V6(gateway)),
+            })
+            .collect(),
+    };
+    let msg = RtnetlinkFibBackend::build_route_message(&entry, &indices)?;
+    assert!(
+        msg.attributes
+            .iter()
+            .any(|a| matches!(a, RouteAttribute::MultiPath(hops)
+        if hops.iter().map(|h|h.interface_index).eq([3,5]) && hops.iter().all(|h|
+            h.attributes == [RouteAttribute::Gateway(RouteAddress::Inet6(gateway))])))
+    );
+    assert!(
+        RtnetlinkFibBackend::build_route_message(&entry, &BTreeMap::from([("a".into(), 3)]))
+            .is_err()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
