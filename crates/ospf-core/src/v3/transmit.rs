@@ -94,24 +94,30 @@ impl NeighborV3 {
 
 impl V3Engine {
     pub(super) fn handle_lsr(
-        &self,
+        &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
-        src: Ipv6Addr,
+        peer: (Ipv4Addr, Ipv6Addr),
         entries: &[LsrEntryV3],
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
-    ) {
-        let lsas = entries.iter().filter_map(|e| {
-            let lsa_key = super::LsaKeyV3 {
+    ) -> bool {
+        let mut lsas = Vec::new();
+        for e in entries {
+            let key = super::LsaKeyV3 {
                 ls_type: e.ls_type,
                 link_state_id: e.link_state_id,
                 advertising_router: e.advertising_router,
             };
-            self.lsdb
-                .get(&(scope(config, iface, lsa_key)?, lsa_key))
-                .cloned()
-        });
-        updates(config, iface, src, lsas, actions);
+            let Some(lsa) =
+                scope(config, iface, key).and_then(|origin| self.lsdb.get(&(origin, key)))
+            else {
+                return self.reset_exchange(config, iface, peer.0, now_ms, actions);
+            };
+            lsas.push(lsa.clone());
+        }
+        updates(config, iface, peer.1, lsas.into_iter(), actions);
+        false
     }
 
     pub(super) fn flood(

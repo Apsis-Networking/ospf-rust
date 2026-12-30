@@ -264,8 +264,7 @@ impl V3Engine {
                 self.handle_dbd(config, iface, (peer_rid, src), now_ms, &d, actions)
             }
             OspfV3Body::Lsr(e) => {
-                self.handle_lsr(config, iface, src, &e, actions);
-                false
+                self.handle_lsr(config, iface, (peer_rid, src), &e, now_ms, actions)
             }
             OspfV3Body::Lsu(lsas) => {
                 self.handle_lsu(config, iface, (peer_rid, src), lsas, now_ms, actions)

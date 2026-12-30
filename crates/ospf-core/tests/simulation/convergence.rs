@@ -512,3 +512,40 @@ fn first_v3_hello_lost_on_restart() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v3_missing_lsa_request() -> Result {
+    use ospf_wire::v3::{LsrEntryV3, OspfV3Body, OspfV3Header, OspfV3Packet};
+    let mut bus = pair(cfg(1)?, cfg(2)?);
+    let e = bus.routers.get_mut("a").ok_or("a")?;
+    let now_ms = bus.now_ms;
+    let msg = OspfV3Packet {
+        header: OspfV3Header {
+            router_id: Ipv4Addr::from(2),
+            area_id: Ipv4Addr::UNSPECIFIED,
+            instance_id: 0,
+        },
+        body: OspfV3Body::Lsr(vec![LsrEntryV3 {
+            ls_type: 0x4005,
+            link_state_id: 1,
+            advertising_router: Ipv4Addr::from(1),
+        }]),
+    };
+    let src = "fe80::2".parse()?;
+    let dst = "fe80::1".parse()?;
+    let event = OspfEvent::PacketV3 {
+        iface: "eth0".into(),
+        src,
+        dst,
+        bytes: msg.encode(src, dst),
+        now_ms,
+    };
+    e.handle_event(event);
+    assert!(
+        e.snapshot(now_ms)
+            .neighbors
+            .iter()
+            .any(|n| n.family == "ipv6" && n.state == NeighborState::ExStart)
+    );
+    Ok(())
+}
