@@ -413,3 +413,46 @@ fn independent_area_retransmits() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v2_pending_request_version() -> Result {
+    use ospf_core::v2::{flooding::process_received_lsas, lsdb::LsdbV2, neighbor::NeighborV2};
+    let mut db = LsdbV2::default();
+    let orig = Ipv4Addr::from(2);
+    let lsa = LsaV2::new(
+        0,
+        2,
+        orig,
+        orig,
+        1,
+        LsaBodyV2::Router(RouterLsaV2 {
+            flags: 1,
+            links: vec![],
+        }),
+    );
+    let key = lsa.header.key();
+    let mut n = NeighborV2::new(orig, "10.0.0.2".parse()?, 0, 20);
+    n.state = NeighborState::Loading;
+    let mut requested = lsa.clone();
+    requested.header.ls_sequence_number = 2;
+    requested.finalize();
+    n.ls_request_list.insert(key, requested.header);
+    let peer = ("eth0".into(), orig);
+    let mut neighbors = BTreeMap::from([(peer.clone(), n)]);
+    let _ = process_received_lsas(
+        Ipv4Addr::from(1),
+        Ipv4Addr::UNSPECIFIED,
+        false,
+        "eth0",
+        orig,
+        vec![lsa],
+        2000,
+        &mut db,
+        &mut neighbors,
+    );
+    assert!(
+        neighbors[&peer].ls_request_list.contains_key(&key)
+            || neighbors[&peer].state == NeighborState::ExStart
+    );
+    Ok(())
+}

@@ -49,6 +49,13 @@ pub fn process_received_lsas(
             continue;
         }
         let key = lsa.header.key();
+        if neighbors
+            .get(&nbr_key)
+            .and_then(|n| n.ls_request_list.get(&key))
+            .is_some_and(|wanted| lsa.header.cmp_freshness(wanted) == Ordering::Less)
+        {
+            continue;
+        }
         let scope_area = if key.ls_type == LS_TYPE_AS_EXTERNAL {
             None
         } else {
