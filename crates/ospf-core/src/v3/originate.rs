@@ -25,15 +25,19 @@ impl V3Engine {
             if !iface.up || iface.area != area {
                 continue;
             }
-            for ((name, rid), nbr) in &self.neighbors {
-                if name == &iface.name && nbr.state == NeighborState::Full {
-                    links.push(RouterLinkV3 {
-                        link_type: RouterLinkType::PointToPoint,
-                        metric: iface.cost,
-                        interface_id: iface.if_index,
-                        neighbor_interface_id: nbr.peer_if_id,
-                        neighbor_router_id: *rid,
-                    });
+            if iface.network_type == crate::NetworkType::Broadcast {
+                links.extend(self.transit(config, iface, &mut generated));
+            } else {
+                for ((name, rid), nbr) in &self.neighbors {
+                    if name == &iface.name && nbr.state == NeighborState::Full {
+                        links.push(RouterLinkV3 {
+                            link_type: RouterLinkType::PointToPoint,
+                            metric: iface.cost,
+                            interface_id: iface.if_index,
+                            neighbor_interface_id: nbr.peer_if_id,
+                            neighbor_router_id: *rid,
+                        });
+                    }
                 }
             }
             let mut link_prefixes = Vec::new();

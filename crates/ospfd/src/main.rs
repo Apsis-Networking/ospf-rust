@@ -217,6 +217,13 @@ async fn apply_actions(
                     warn!(%iface, %dst, %err, "failed to send OSPFv3 packet");
                 }
             }
+            OspfAction::SetAllDRoutersV3 { iface, join } => {
+                if let Some(sock) = v6_socks.get(&iface)
+                    && let Err(err) = sock.set_all_drouters(join)
+                {
+                    warn!(%iface,%err,"IPv6 membership update failed");
+                }
+            }
             OspfAction::SetAllDRoutersV2 { iface, join } => {
                 if let Some(sock) = v4_socks.get(&iface)
                     && let Some(local_ip) = cfg

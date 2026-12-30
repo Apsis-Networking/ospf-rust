@@ -88,6 +88,13 @@ pub enum OspfAction {
         /// `true` to join `224.0.0.6` (DR/Backup), `false` to leave.
         join: bool,
     },
+    /// Change IPv6 AllDRouters multicast membership.
+    SetAllDRoutersV3 {
+        /// Local link.
+        iface: String,
+        /// Join on becoming DR or BDR.
+        join: bool,
+    },
     /// Apply incremental route updates to the kernel FIB.
     Fib(Vec<FibUpdate>),
 }

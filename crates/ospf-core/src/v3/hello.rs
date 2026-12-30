@@ -14,20 +14,40 @@ impl V3Engine {
         hello: &HelloV3,
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
-    ) {
+    ) -> bool {
         if hello.options & 0xa != super::options(config, iface.area) & 0xa
             || hello.hello_interval != iface.hello_interval
             || u32::from(hello.dead_interval) != iface.dead_interval
         {
-            return;
+            return false;
         }
         let Some(local_ll) = iface.ipv6_link_local else {
-            return;
+            return false;
         };
         let dead_at = now_ms.saturating_add(u64::from(iface.dead_interval) * 1000);
         let key = (iface.name.clone(), peer_rid);
         let two_way = hello.neighbors.contains(&config.router_id);
+        let candidate = crate::v2::interface::ElectionCandidate {
+            router_id: peer_rid,
+            ip: peer_rid,
+            priority: hello.router_priority,
+            declared_dr: hello.designated_router,
+            declared_bdr: hello.backup_designated_router,
+        };
+        let eligible = self.lans.get(&iface.name).map_or(
+            iface.network_type != crate::NetworkType::Broadcast,
+            |rt| {
+                crate::v2::interface::should_form_adjacency(
+                    iface.network_type,
+                    rt.state,
+                    rt.dr,
+                    rt.bdr,
+                    peer_rid,
+                )
+            },
+        );
         let entry = self.neighbors.entry(key).or_insert_with(|| NeighborV3 {
+            candidate,
             router_id: peer_rid,
             src_ip: src,
             peer_if_id: hello.interface_id,
@@ -38,11 +58,29 @@ impl V3Engine {
             dbd_sent: false,
             requested: BTreeSet::new(),
         });
+        entry.candidate = candidate;
         entry.src_ip = src;
         entry.peer_if_id = hello.interface_id;
         entry.dead_at_ms = dead_at;
 
-        if two_way && entry.state < NeighborState::ExStart {
+        if !two_way || !eligible {
+            let changed = entry.state == NeighborState::Full;
+            entry.state = if two_way {
+                NeighborState::TwoWay
+            } else {
+                NeighborState::Init
+            };
+            entry.requested.clear();
+            entry.dbd_sent = false;
+            if !two_way {
+                self.emit_hello(config, iface, actions);
+            }
+            if changed {
+                self.refresh_and_flood(config, actions);
+            }
+            return changed;
+        }
+        if entry.state < NeighborState::ExStart {
             entry.state = NeighborState::ExStart;
             entry.is_master = config.router_id > peer_rid;
             let dd_seq = entry.dd_seq;
@@ -66,8 +104,7 @@ impl V3Engine {
                 dst: src,
                 bytes: dbd.encode(local_ll, src),
             });
-        } else if !two_way {
-            self.emit_hello(config, iface, actions);
         }
+        false
     }
 }

@@ -53,5 +53,5 @@ is present in the daemon.
 ## Scope of partial implementations
 
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
-- OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open. Network-LSA handling currently covers the wire format.
+- OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open. Broadcast links elect a DR and BDR by router ID, manage ff02::6 membership and use Network-LSAs for transit SPF. Network-referenced prefix aggregation remains open.
 - OSPFv3 database exchange and flooding separate link, area and AS scopes. Local LSAs refresh and obsolete advertisements flush. Reliable retransmission and database exchange pagination remain open.

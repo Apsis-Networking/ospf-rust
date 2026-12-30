@@ -68,41 +68,31 @@ pub(super) fn area_paths(
             continue;
         };
         for link in &rlsa.links {
-            if link.link_type != RouterLinkType::PointToPoint {
-                continue;
-            }
-            let nbr = link.neighbor_router_id;
-            let back_ok = router_lsas.get(&nbr).is_some_and(|nlsa| {
-                matches!(&nlsa.body, LsaBodyV3::Router(nr) if nr.links.iter().any(|nl| {
-                    nl.link_type == RouterLinkType::PointToPoint && nl.neighbor_router_id == u
-                }))
-            });
-            if !back_ok {
-                continue;
-            }
-            let next_cost = cost.saturating_add(u32::from(link.metric));
-            let hops = if u == self_router_id {
-                let mut set = BTreeSet::new();
-                for iface in interfaces {
-                    if iface.up && iface.if_index == link.interface_id {
-                        let gw = peer_ll
-                            .get(&(iface.name.clone(), nbr))
-                            .copied()
-                            .map(IpAddr::V6);
-                        set.insert(Nexthop {
-                            interface: iface.name.clone(),
-                            gateway: gw,
-                        });
+            for nbr in adjacent(lsdb, &router_lsas, u, link) {
+                let next_cost = cost.saturating_add(u32::from(link.metric));
+                let hops = if u == self_router_id {
+                    let mut set = BTreeSet::new();
+                    for iface in interfaces {
+                        if iface.up && iface.if_index == link.interface_id {
+                            let gw = peer_ll
+                                .get(&(iface.name.clone(), nbr))
+                                .copied()
+                                .map(IpAddr::V6);
+                            set.insert(Nexthop {
+                                interface: iface.name.clone(),
+                                gateway: gw,
+                            });
+                        }
                     }
+                    set
+                } else {
+                    u_hops.clone()
+                };
+                if hops.is_empty() {
+                    continue;
                 }
-                set
-            } else {
-                u_hops.clone()
-            };
-            if hops.is_empty() {
-                continue;
+                relax_vertex(nbr, next_cost, hops, &mut dist, &mut first_hops, &mut heap);
             }
-            relax_vertex(nbr, next_cost, hops, &mut dist, &mut first_hops, &mut heap);
         }
     }
 
@@ -165,4 +155,39 @@ fn prefix_routes(
     }
 
     finalize_routes(routes)
+}
+
+fn adjacent(
+    db: &BTreeMap<LsaKeyV3, LsaV3>,
+    routers: &BTreeMap<Ipv4Addr, &LsaV3>,
+    from: Ipv4Addr,
+    link: &ospf_wire::v3::RouterLinkV3,
+) -> Vec<Ipv4Addr> {
+    let dr = link.neighbor_router_id;
+    let peers = match link.link_type {
+        RouterLinkType::Transit => {
+            let key = LsaKeyV3 {
+                ls_type: 0x2002,
+                link_state_id: link.neighbor_interface_id,
+                advertising_router: dr,
+            };
+            let Some(net) = db.get(&key).filter(|l| !l.header.is_max_age()) else {
+                return vec![];
+            };
+            let LsaBodyV3::Network { routers, .. } = &net.body else {
+                return vec![];
+            };
+            if !routers.contains(&from) {
+                return vec![];
+            }
+            routers.as_slice()
+        }
+        RouterLinkType::PointToPoint => std::slice::from_ref(&dr),
+        _ => return vec![],
+    };
+    peers.iter().copied().filter(|id|*id!=from && routers.get(id).is_some_and(|l|{
+        matches!(&l.body,LsaBodyV3::Router(r) if r.links.iter().any(|back|back.link_type==link.link_type && if link.link_type==RouterLinkType::Transit{
+            back.neighbor_router_id==dr && back.neighbor_interface_id==link.neighbor_interface_id
+        }else{back.neighbor_router_id==from && back.neighbor_interface_id==link.interface_id && back.interface_id==link.neighbor_interface_id}))
+    })).collect()
 }

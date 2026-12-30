@@ -290,6 +290,19 @@ impl RawOspfV6Socket {
         &self.iface
     }
 
+    /// Join or leave the IPv6 designated routers group.
+    ///
+    /// # Errors
+    /// Returns the kernel membership error.
+    pub fn set_all_drouters(&self, join: bool) -> std::io::Result<()> {
+        let sock = socket2::SockRef::from(self.inner.get_ref());
+        if join {
+            sock.join_multicast_v6(&ospf_wire::ALL_DR_ROUTERS_V6, self.if_index)
+        } else {
+            sock.leave_multicast_v6(&ospf_wire::ALL_DR_ROUTERS_V6, self.if_index)
+        }
+    }
+
     /// Send an encoded OSPFv3 packet to `dst`.
     ///
     /// # Errors

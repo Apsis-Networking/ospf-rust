@@ -142,7 +142,9 @@ impl VirtualBus {
                             ));
                         }
                     }
-                    OspfAction::Fib(_) | OspfAction::SetAllDRoutersV2 { .. } => {}
+                    OspfAction::SetAllDRoutersV3 { .. }
+                    | OspfAction::Fib(_)
+                    | OspfAction::SetAllDRoutersV2 { .. } => {}
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! OSPFv3 (RFC 5340) protocol state machine and SPF module.
 
 mod border;
+mod broadcast;
 mod exchange;
 mod flooding;
 mod hello;
@@ -29,6 +30,7 @@ use crate::types::{
 
 #[derive(Debug, Clone)]
 struct NeighborV3 {
+    candidate: crate::v2::interface::ElectionCandidate,
     router_id: Ipv4Addr,
     src_ip: Ipv6Addr,
     peer_if_id: u32,
@@ -43,6 +45,7 @@ struct NeighborV3 {
 /// Self-contained OSPFv3 protocol state machine.
 #[derive(Debug)]
 pub(crate) struct V3Engine {
+    lans: BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
     neighbors: BTreeMap<(String, Ipv4Addr), NeighborV3>,
     lsdb: BTreeMap<(lsdb::Scope, LsaKeyV3), LsaV3>,
     self_seq: i32,
@@ -51,6 +54,7 @@ pub(crate) struct V3Engine {
 impl V3Engine {
     pub(crate) fn new(config: &EngineConfig) -> Self {
         let mut eng = Self {
+            lans: BTreeMap::new(),
             neighbors: BTreeMap::new(),
             lsdb: BTreeMap::new(),
             self_seq: INITIAL_SEQUENCE_NUMBER,
@@ -113,8 +117,8 @@ impl V3Engine {
                 options: options(config, iface.area),
                 hello_interval: iface.hello_interval,
                 dead_interval: u16::try_from(iface.dead_interval).unwrap_or(u16::MAX),
-                designated_router: Ipv4Addr::UNSPECIFIED,
-                backup_designated_router: Ipv4Addr::UNSPECIFIED,
+                designated_router: self.designated(&iface.name).0,
+                backup_designated_router: self.designated(&iface.name).1,
                 neighbors,
             }),
         };
@@ -146,6 +150,11 @@ impl V3Engine {
                 changed = true;
             }
         }
+        if config.ipv6_enabled {
+            for i in &config.interfaces {
+                changed |= self.elect(config, i, now_ms, actions);
+            }
+        }
         if changed && config.ipv6_enabled {
             let lsas = self.originate_self_lsas(config);
             self.flood(config, &lsas, None, actions);
@@ -154,6 +163,7 @@ impl V3Engine {
     }
 
     pub(crate) fn on_link_down(&mut self, iface_name: &str) {
+        self.lans.remove(iface_name);
         self.neighbors.retain(|(i, _), _| i != iface_name);
     }
 
@@ -183,6 +193,14 @@ impl V3Engine {
         actions: &mut Vec<OspfAction>,
     ) -> bool {
         let (src, dst) = addrs;
+        if dst == ospf_wire::ALL_DR_ROUTERS_V6
+            && !self
+                .lans
+                .get(&iface.name)
+                .is_some_and(crate::v2::interface::InterfaceRuntime::is_dr_or_bdr)
+        {
+            return false;
+        }
         if !src.is_unicast_link_local()
             || Some(src) == iface.ipv6_link_local
             || (Some(dst) != iface.ipv6_link_local
@@ -214,8 +232,7 @@ impl V3Engine {
         }
         match pkt.body {
             OspfV3Body::Hello(h) => {
-                self.handle_hello(config, iface, peer_rid, src, &h, now_ms, actions);
-                false
+                self.handle_hello(config, iface, peer_rid, src, &h, now_ms, actions)
             }
             OspfV3Body::Dbd(d) => self.handle_dbd(config, iface, peer_rid, src, &d, actions),
             OspfV3Body::Lsr(e) => {

@@ -124,3 +124,19 @@ fn disconnected_asbr_withdraws_summaries_and_external_routes()
     }
     Ok(())
 }
+
+#[test]
+fn ipv6_broadcast_election_and_transit() -> Result<(), Box<dyn std::error::Error>> {
+    let bus = chain(NetworkType::Broadcast, AreaType::Normal)?;
+    let snap = bus.routers["1"].snapshot(bus.now_ms);
+    let networks: Vec<_> = snap.lsdb.iter().filter(|l| l.ls_type == 0x2002).collect();
+    assert_eq!(networks.len(), 1);
+    assert_eq!(networks[0].advertising_router, Ipv4Addr::from(2));
+    let prefix = "2001:db8::3/128".parse::<IpNet>()?;
+    assert!(
+        snap.routes
+            .iter()
+            .any(|r| r.prefix == prefix && r.metric == 20)
+    );
+    Ok(())
+}
