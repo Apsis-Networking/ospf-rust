@@ -200,3 +200,10 @@ fn disconnected_asbr() -> Result {
     assert!(r.is_empty(), "{r:?}");
     Ok(())
 }
+
+#[test]
+fn external_metric() -> Result {
+    let r = fa_route(true)?;
+    assert_eq!(r.first().map(|r| r.metric), Some(17));
+    Ok(())
+}

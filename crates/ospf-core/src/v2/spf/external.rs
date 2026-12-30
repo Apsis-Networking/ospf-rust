@@ -88,7 +88,7 @@ fn resolve_forwarding_address(
     interfaces: &[InterfaceConfig],
     internal_routes: &[(Ipv4Net, RouteRecord)],
 ) -> Option<(u32, Ipv4Addr, BTreeSet<Nexthop>)> {
-    // Check directly connected interfaces first (cost 0, direct gateway = fa).
+    // Check directly connected interfaces first (direct gateway = fa).
     for iface in interfaces {
         if iface.up
             && let Some(v4) = iface.ipv4
@@ -99,7 +99,12 @@ fn resolve_forwarding_address(
                 interface: iface.name.clone(),
                 gateway: Some(IpAddr::V4(fa)),
             });
-            return Some((0, iface.area, hops));
+            let cost = if iface.passive {
+                0
+            } else {
+                u32::from(iface.cost)
+            };
+            return Some((cost, iface.area, hops));
         }
     }
     // Longest-prefix match in intra/inter-area routing table.
