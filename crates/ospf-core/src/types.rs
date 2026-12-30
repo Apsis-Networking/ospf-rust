@@ -179,6 +179,8 @@ impl Default for SpfDelayConfig {
 /// Per-interface runtime configuration passed into [`crate::OspfEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceConfig {
+    /// OSPFv3 Instance ID for this link.
+    pub instance_id: u8,
     /// Linux interface name (e.g. `eth0`, `lo`).
     pub name: String,
     /// Kernel interface index (used as OSPFv3 interface ID).
@@ -229,6 +231,7 @@ impl Default for InterfaceConfig {
         Self {
             name: String::new(),
             if_index: 0,
+            instance_id: 0,
             ipv4: None,
             ipv6_link_local: None,
             ipv6_prefixes: Vec::new(),

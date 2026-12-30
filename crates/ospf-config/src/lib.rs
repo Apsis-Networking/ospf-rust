@@ -221,6 +221,9 @@ const fn default_external_metric() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceFileConfig {
+    /// OSPFv3 Instance ID for this link.
+    #[serde(default)]
+    pub instance_id: u8,
     /// Linux interface name (e.g. `lo`, `eth0`).
     pub name: String,
     /// Optional per-interface area override.

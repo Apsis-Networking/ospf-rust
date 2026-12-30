@@ -100,6 +100,7 @@ interfaces:
 | `retransmit_interval` | `u16` (seconds) | No | `5` | LSA/DBD/LSR retransmission interval (`RxmtInterval`). |
 | `transmit_delay` | `u16` (seconds) | No | `1` | Interface transit delay added to LSA age (`InfTransDelay`). |
 | `poll_interval` | `u32` (seconds) | No | `120` | NBMA poll interval for down neighbors. |
+| `instance_id` | `u8` | No | `0` | OSPFv3 instance on this link. Peers must use the same value. |
 | `priority` | `u8` | No | `1` | Router priority for broadcast/NBMA DR/BDR election (`0` = ineligible). |
 | `network_type` | enum | No | `point-to-point` | `point-to-point`, `broadcast`, `nbma`, `point-to-multipoint`, or `loopback`. |
 | `passive` | bool | No | `false` | Advertise the interface subnet as a stub without sending or accepting Hellos (typical for `lo`). |

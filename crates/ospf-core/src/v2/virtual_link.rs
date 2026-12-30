@@ -67,6 +67,7 @@ impl VirtualLinkRuntime {
         InterfaceConfig {
             name: self.iface_name.clone(),
             if_index: 0,
+            instance_id: 0,
             ipv4: self
                 .local_ip
                 .and_then(|ip| ipnet::Ipv4Net::new(ip, 32).ok()),

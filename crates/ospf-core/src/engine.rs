@@ -246,6 +246,18 @@ impl OspfEngine {
             .map(|i| i.name.clone())
             .collect();
         self.v2.on_config_updated(&new_config, now_ms);
+        if self.config.router_id != new_config.router_id
+            || self.config.ipv6_enabled != new_config.ipv6_enabled
+            || self.config.interfaces.iter().any(|old| {
+                new_config.interfaces.iter().any(|new| {
+                    old.name == new.name
+                        && (old.instance_id != new.instance_id || old.area != new.area)
+                })
+            })
+        {
+            self.v3 = V3Engine::new(&new_config);
+            self.next_hello_ms.clear();
+        }
         self.v3.retain_interfaces(&valid_ifaces);
         self.spf_delay.update_config(new_config.spf_delay);
         self.config = new_config;

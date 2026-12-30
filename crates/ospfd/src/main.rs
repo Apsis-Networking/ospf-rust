@@ -162,6 +162,7 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
         let kernel = by_name.get(ic.name.as_str()).copied();
         interfaces.push(InterfaceConfig {
             name: ic.name.clone(),
+            instance_id: ic.instance_id,
             if_index: kernel.map_or(0, |k| k.if_index),
             ipv4: kernel.and_then(|k| k.ipv4),
             ipv6_link_local: kernel.and_then(|k| k.ipv6_link_local),

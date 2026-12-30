@@ -31,7 +31,7 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 broadcast/DR/BDR and Network-LSA (0x2002) | Unimplemented |
 | RFC 5340 §4 | OSPFv3 Inter-Area-Prefix (0x2003), Inter-Area-Router (0x2004), AS-External (0x4005), and NSSA (0x2007) LSAs | Unimplemented |
 | RFC 5340 §4 | OSPFv3 multiple areas, ABR/ASBR behavior, and external redistribution | Unimplemented |
-| RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Unimplemented |
+| RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
 | RFC 4552 / RFC 7166 | OSPFv3 IPsec authentication | Unimplemented |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |

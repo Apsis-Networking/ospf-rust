@@ -98,7 +98,7 @@ impl V3Engine {
             .map(|((_, rid), _)| *rid)
             .collect();
         let pkt = OspfV3Packet {
-            header: v3_header(config.router_id, iface.area),
+            header: v3_header(config.router_id, iface),
             body: OspfV3Body::Hello(HelloV3 {
                 interface_id: iface.if_index,
                 router_priority: iface.priority,
@@ -195,7 +195,10 @@ impl V3Engine {
             return false;
         };
         let peer_rid = pkt.header.router_id;
-        if peer_rid == config.router_id || pkt.header.area_id != iface.area {
+        if pkt.header.instance_id != iface.instance_id
+            || peer_rid == config.router_id
+            || pkt.header.area_id != iface.area
+        {
             return false;
         }
         match pkt.body {
@@ -265,7 +268,7 @@ impl V3Engine {
             entry.is_master = config.router_id > peer_rid;
             let dd_seq = entry.dd_seq;
             let dbd = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Dbd(DbdV3 {
                     options: 0x13,
                     interface_mtu: iface.mtu,
@@ -333,7 +336,7 @@ impl V3Engine {
             let is_master = nbr.is_master;
             let headers: Vec<LsaHeaderV3> = self.lsdb.values().map(|l| l.header).collect();
             let reply = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Dbd(DbdV3 {
                     options: 0x13,
                     interface_mtu: iface.mtu,
@@ -375,7 +378,7 @@ impl V3Engine {
                 n.state = NeighborState::Loading;
             }
             let lsr = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Lsr(reqs),
             };
             actions.push(OspfAction::SendV3 {
@@ -412,7 +415,7 @@ impl V3Engine {
         }
         if !lsas.is_empty() {
             let lsu = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Lsu(lsas),
             };
             actions.push(OspfAction::SendV3 {
@@ -458,7 +461,7 @@ impl V3Engine {
         }
         if !acks.is_empty() {
             let ack = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::LsAck(acks),
             };
             actions.push(OspfAction::SendV3 {
@@ -619,7 +622,7 @@ impl V3Engine {
                 continue;
             };
             let pkt = OspfV3Packet {
-                header: v3_header(config.router_id, iface.area),
+                header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Lsu(lsas.to_vec()),
             };
             actions.push(OspfAction::SendV3 {
@@ -632,10 +635,10 @@ impl V3Engine {
     }
 }
 
-const fn v3_header(router_id: Ipv4Addr, area: Ipv4Addr) -> OspfV3Header {
+const fn v3_header(router_id: Ipv4Addr, iface: &InterfaceConfig) -> OspfV3Header {
     OspfV3Header {
         router_id,
-        area_id: area,
-        instance_id: 0,
+        area_id: iface.area,
+        instance_id: iface.instance_id,
     }
 }
