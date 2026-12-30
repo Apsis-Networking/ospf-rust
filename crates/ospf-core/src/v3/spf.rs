@@ -138,7 +138,9 @@ fn prefix_routes(
                 .get(&iap.ref_advertising_router)
                 .zip(first_hops.get(&iap.ref_advertising_router))
                 .map(|(cost, hops)| (*cost, hops.clone())),
-            ospf_wire::v3::LSA_V3_NETWORK => super::prefix::transit_cost(iap, db, dist, first_hops),
+            ospf_wire::v3::LSA_V3_NETWORK => {
+                super::prefix::transit_cost(iap, db, dist, first_hops, interfaces)
+            }
             _ => None,
         };
         let Some((router_cost, hops)) = path else {

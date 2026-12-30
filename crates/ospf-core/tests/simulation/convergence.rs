@@ -280,3 +280,24 @@ fn v3_transit_capability() -> Result {
     assert!(r.is_empty(), "{r:?}");
     Ok(())
 }
+
+#[test]
+fn shared_lan_ipv6_prefix() -> Result {
+    let mut a = cfg(1)?;
+    let mut b = cfg(2)?;
+    for cfg in [&mut a, &mut b] {
+        cfg.interfaces[0].network_type = NetworkType::Broadcast;
+    }
+    let prefix = "2001:db8:321::/64".parse::<IpNet>()?;
+    b.interfaces[0]
+        .ipv6_prefixes
+        .push("2001:db8:321::2/64".parse()?);
+    let bus = pair(a, b);
+    let r = bus.routers["a"].routes();
+    assert!(
+        r.iter()
+            .any(|e| e.prefix == prefix && e.nexthops[0].gateway.is_none()),
+        "{r:?}"
+    );
+    Ok(())
+}

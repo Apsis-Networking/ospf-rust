@@ -68,6 +68,7 @@ pub(super) fn transit_cost(
     db: &BTreeMap<LsaKeyV3, LsaV3>,
     dist: &BTreeMap<Ipv4Addr, u32>,
     hops: &BTreeMap<Ipv4Addr, BTreeSet<Nexthop>>,
+    interfaces: &[InterfaceConfig],
 ) -> Option<(u32, BTreeSet<Nexthop>)> {
     let key = LsaKeyV3 {
         ls_type: LSA_V3_NETWORK,
@@ -98,10 +99,20 @@ pub(super) fn transit_cost(
                     best = cost;
                     via.clear();
                 }
-                if cost == best
-                    && let Some(paths) = hops.get(&id)
-                {
+                if cost != best {
+                    continue;
+                }
+                if let Some(paths) = hops.get(&id) {
                     via.extend(paths.iter().cloned());
+                } else if *base == 0
+                    && let Some(local) = interfaces
+                        .iter()
+                        .find(|i| i.up && i.if_index == link.interface_id)
+                {
+                    via.insert(Nexthop {
+                        interface: local.name.clone(),
+                        gateway: None,
+                    });
                 }
             }
         }
