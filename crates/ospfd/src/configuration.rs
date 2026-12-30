@@ -116,6 +116,7 @@ pub(super) fn build_engine_config(
         router_id: file_cfg.router_id,
         area: file_cfg.area,
         ipv6_enabled: file_cfg.ipv6,
+        restart_helper_secs: file_cfg.restart_helper_secs,
         redistribute_connected: file_cfg.redistribute_connected,
         external_metric_type: file_cfg.external_metric_type,
         external_metric: file_cfg.external_metric,

@@ -159,7 +159,10 @@ impl V2Engine {
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
-            .filter(|(_, n)| now_ms >= n.dead_at_ms)
+            .filter(|(_, n)| {
+                (config.restart_helper_secs == 0 || !n.helper.active(now_ms))
+                    && now_ms >= n.dead_at_ms
+            })
             .map(|(k, _)| k.clone())
             .collect();
         let mut affected_ifaces = BTreeSet::new();

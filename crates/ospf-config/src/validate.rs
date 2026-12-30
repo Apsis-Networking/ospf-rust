@@ -16,6 +16,11 @@ pub(crate) fn validate_config(cfg: &OspfConfig) -> Result<(), ConfigError> {
             "router_id must not be 0.0.0.0".to_string(),
         ));
     }
+    if cfg.restart_helper_secs > 120 {
+        return Err(ConfigError::Validation(
+            "restart_helper_secs must be at most 120".into(),
+        ));
+    }
     if cfg.hello_interval == 0 {
         return Err(ConfigError::Validation(
             "hello_interval must be >= 1".to_string(),

@@ -67,6 +67,7 @@ interfaces:
 | `router_id` | IPv4 string | Yes | — | 32-bit OSPF Router ID. Must not be `0.0.0.0`. |
 | `area` | IPv4 string | No | `0.0.0.0` | Default OSPF area ID for interfaces that do not override `area`. |
 | `ipv6` | bool | No | `false` | Enable OSPFv3 (RFC 5340) alongside OSPFv2 (RFC 2328). |
+| `restart_helper_secs` | `u16` | No | `0` | Maximum graceful restart assistance for Full neighbors (1–120 seconds). Zero disables assistance. |
 | `redistribute_connected` | bool | No | `true` | Advertise connected non-OSPF prefixes as AS-External LSAs. |
 | `external_metric_type` | `u8` (`1` or `2`) | No | `2` | External metric type for redistributed routes. |
 | `external_metric` | `u32` (24-bit) | No | `20` | External metric value for redistributed routes. |

@@ -280,6 +280,8 @@ pub struct EngineConfig {
     pub area: Ipv4Addr,
     /// Enable OSPFv3 (IPv6) alongside OSPFv2 (IPv4).
     pub ipv6_enabled: bool,
+    /// Assist restarting neighbors.
+    pub restart_helper_secs: u16,
     /// Redistribute connected non-OSPF prefixes as external LSAs.
     pub redistribute_connected: bool,
     /// External metric type (`1` or `2`).
@@ -322,6 +324,7 @@ impl Default for EngineConfig {
             router_id: Ipv4Addr::new(0, 0, 0, 1),
             area: Ipv4Addr::UNSPECIFIED,
             ipv6_enabled: false,
+            restart_helper_secs: 0,
             redistribute_connected: false,
             external_metric_type: default_external_metric_type(),
             external_metric: default_external_metric(),

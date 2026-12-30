@@ -37,7 +37,7 @@ is present in the daemon.
 | RFC 7166 | OSPFv3 Authentication Trailer | Partial |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
 | RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Implemented |
-| RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Unimplemented |
+| RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Partial |
 
 ## Operational and Security Hardening (Not RFC Compliance)
 
@@ -59,3 +59,4 @@ is present in the daemon.
 - RFC 4552 uses mandatory inbound and outbound XFRM socket policies. Security associations are externally provisioned. Live ESP interoperability remains unverified.
 - Reload stages all sockets and cancels retired readers. RPC result reporting remains open.
 - RFC 7166 supports one HMAC-SHA-256 association per link, authenticated source addresses, per-type replay checks and persistent transmit epochs. Timed key rollover and multiple simultaneous receive keys remain open.
+- Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.

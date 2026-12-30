@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub mod auth;
 pub mod checksum;
 pub mod error;
+pub mod grace;
 pub mod v2;
 pub mod v3;
 

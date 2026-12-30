@@ -124,6 +124,14 @@ impl V2Engine {
             .neighbors
             .entry(key.clone())
             .or_insert_with(|| NeighborV2::new(peer_rid, src, now_ms, iface.dead_interval));
+        if config.restart_helper_secs != 0
+            && nbr.helper.active(now_ms)
+            && !two_way
+            && nbr.src_ip == src
+        {
+            self.emit_hello(config, iface, actions);
+            return false;
+        }
         nbr.src_ip = src;
         nbr.dead_at_ms = dead_at;
         nbr.priority = hello.router_priority;

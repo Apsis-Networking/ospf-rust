@@ -137,7 +137,9 @@ impl V2Engine {
         actions: &mut Vec<OspfAction>,
     ) -> bool {
         let stub = is_stub_area(config, iface.area);
-        let outcome = process_received_lsas(
+        let mut lsas = lsas;
+        let grace_acks = self.grace_requests(config, iface, (peer_rid, src), now_ms, &mut lsas);
+        let mut outcome = process_received_lsas(
             config.router_id,
             iface.area,
             stub,
@@ -153,6 +155,12 @@ impl V2Engine {
             &mut self.neighbors,
         );
 
+        outcome.direct_acks.extend(grace_acks);
+        if outcome.lsdb_changed {
+            for n in self.neighbors.values_mut() {
+                n.helper.cancel();
+            }
+        }
         if !outcome.direct_acks.is_empty() {
             let ack_pkt = OspfV2Packet {
                 header: v2_header(config.router_id, iface.area),
@@ -235,5 +243,47 @@ impl V2Engine {
                 nbr.ls_rxmt_list.remove(&lsa_key);
             }
         }
+    }
+}
+
+impl V2Engine {
+    fn grace_requests(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        (peer_rid, src): (Ipv4Addr, Ipv4Addr),
+        now_ms: u64,
+        lsas: &mut Vec<LsaV2>,
+    ) -> Vec<LsaHeaderV2> {
+        let mut grace_acks = Vec::new();
+
+        lsas.retain(|l| {
+            let h = l.header;
+            if h.ls_type != 9 {
+                return true;
+            }
+            if config.restart_helper_secs != 0
+                && h.advertising_router == peer_rid
+                && h.link_state_id == Ipv4Addr::new(3, 0, 0, 0)
+                && let ospf_wire::v2::LsaBodyV2::Unknown(data) = &l.body
+                && let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid))
+                && n.state == NeighborState::Full
+                && n.src_ip == src
+                && let Some(rem) = ospf_wire::grace::remaining(
+                    data,
+                    h.ls_age,
+                    (iface.network_type != crate::NetworkType::PointToPoint).then(|| src.octets()),
+                )
+            {
+                n.helper.update(
+                    h.ls_sequence_number,
+                    rem.min(u32::from(config.restart_helper_secs)),
+                    now_ms,
+                );
+                grace_acks.push(h);
+            }
+            false
+        });
+        grace_acks
     }
 }

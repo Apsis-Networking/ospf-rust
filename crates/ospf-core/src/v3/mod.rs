@@ -30,6 +30,7 @@ use crate::types::{
 
 #[derive(Debug, Clone)]
 struct NeighborV3 {
+    helper: crate::grace::Helper,
     candidate: crate::v2::interface::ElectionCandidate,
     router_id: Ipv4Addr,
     src_ip: Ipv6Addr,
@@ -139,7 +140,10 @@ impl V3Engine {
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
-            .filter(|(_, n)| now_ms >= n.dead_at_ms)
+            .filter(|(_, n)| {
+                (config.restart_helper_secs == 0 || !n.helper.active(now_ms))
+                    && now_ms >= n.dead_at_ms
+            })
             .map(|(k, _)| k.clone())
             .collect();
         let mut changed = false;
@@ -239,7 +243,9 @@ impl V3Engine {
                 self.handle_lsr(config, iface, src, &e, actions);
                 false
             }
-            OspfV3Body::Lsu(lsas) => self.handle_lsu(config, iface, peer_rid, src, lsas, actions),
+            OspfV3Body::Lsu(lsas) => {
+                self.handle_lsu(config, iface, (peer_rid, src), lsas, now_ms, actions)
+            }
             OspfV3Body::LsAck(_) => false,
         }
     }

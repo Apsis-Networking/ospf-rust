@@ -48,6 +48,7 @@ impl V3Engine {
         );
         let entry = self.neighbors.entry(key).or_insert_with(|| NeighborV3 {
             candidate,
+            helper: crate::grace::Helper::default(),
             router_id: peer_rid,
             src_ip: src,
             peer_if_id: hello.interface_id,
@@ -58,6 +59,14 @@ impl V3Engine {
             dbd_sent: false,
             requested: BTreeSet::new(),
         });
+        if config.restart_helper_secs != 0
+            && entry.helper.active(now_ms)
+            && !two_way
+            && entry.src_ip == src
+        {
+            self.emit_hello(config, iface, actions);
+            return false;
+        }
         entry.candidate = candidate;
         entry.src_ip = src;
         entry.peer_if_id = hello.interface_id;

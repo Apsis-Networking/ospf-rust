@@ -69,6 +69,7 @@ pub struct NeighborEffects {
 /// Complete RFC 2328 §10 OSPFv2 neighbor state.
 #[derive(Debug, Clone)]
 pub struct NeighborV2 {
+    pub(crate) helper: crate::grace::Helper,
     /// 32-bit Neighbor Router ID.
     pub router_id: Ipv4Addr,
     /// Neighbor IPv4 source address.
@@ -113,6 +114,7 @@ impl NeighborV2 {
     #[must_use]
     pub fn new(router_id: Ipv4Addr, src_ip: Ipv4Addr, now_ms: u64, dead_interval_s: u32) -> Self {
         Self {
+            helper: crate::grace::Helper::default(),
             router_id,
             src_ip,
             priority: 1,

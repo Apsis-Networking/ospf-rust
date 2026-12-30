@@ -303,6 +303,9 @@ pub struct OspfConfig {
     /// Enable OSPFv3 (IPv6) alongside OSPFv2 (IPv4).
     #[serde(default)]
     pub ipv6: bool,
+    /// Allow bounded graceful restart assistance for Full neighbors.
+    #[serde(default)]
+    pub restart_helper_secs: u16,
     /// Redistribute connected non-OSPF prefixes as external LSAs.
     #[serde(default = "default_true")]
     pub redistribute_connected: bool,

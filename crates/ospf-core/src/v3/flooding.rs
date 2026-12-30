@@ -8,11 +8,12 @@ impl V3Engine {
         &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
-        peer_rid: Ipv4Addr,
-        src: Ipv6Addr,
+        peer: (Ipv4Addr, Ipv6Addr),
         lsas: Vec<LsaV3>,
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
+        let (peer_rid, src) = peer;
         let Some(local_ll) = iface.ipv6_link_local else {
             return false;
         };
@@ -23,6 +24,22 @@ impl V3Engine {
         for lsa in lsas {
             acks.push(lsa.header);
             let key = lsa.header.key();
+            if key.ls_type == 11 {
+                if config.restart_helper_secs != 0
+                    && key.advertising_router == peer_rid
+                    && let super::LsaBodyV3::Unknown(data) = &lsa.body
+                    && let Some(n) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid))
+                    && n.state == NeighborState::Full
+                    && let Some(rem) = ospf_wire::grace::remaining(data, lsa.header.ls_age, None)
+                {
+                    n.helper.update(
+                        lsa.header.ls_sequence_number,
+                        rem.min(u32::from(config.restart_helper_secs)),
+                        now_ms,
+                    );
+                }
+                continue;
+            }
             let Some(scope) = super::lsdb::scope(config, iface, key) else {
                 continue;
             };
@@ -52,6 +69,9 @@ impl V3Engine {
             });
         }
         if !to_flood.is_empty() {
+            for n in self.neighbors.values_mut() {
+                n.helper.cancel();
+            }
             self.flood(config, &to_flood, Some((&iface.name, peer_rid)), actions);
         }
         let nbr_key = (iface.name.clone(), peer_rid);
