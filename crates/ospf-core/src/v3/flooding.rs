@@ -23,13 +23,16 @@ impl V3Engine {
         for lsa in lsas {
             acks.push(lsa.header);
             let key = lsa.header.key();
-            let is_newer = match self.lsdb.get(&key) {
+            let Some(scope) = super::lsdb::scope(config, iface, key) else {
+                continue;
+            };
+            let is_newer = match self.lsdb.get(&(scope, key)) {
                 None => true,
                 Some(existing) => lsa.header.cmp_freshness(&existing.header) == Ordering::Greater,
             };
-            if is_newer {
-                self.lsdb.insert(key, lsa.clone());
-                to_flood.push(lsa);
+            if is_newer && key.advertising_router != config.router_id {
+                self.lsdb.insert((scope, key), lsa.clone());
+                to_flood.push((scope, lsa));
                 changed = true;
             }
             if let Some(nbr) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {

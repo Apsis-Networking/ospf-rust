@@ -185,7 +185,7 @@ impl OspfEngine {
             let aged_v2 = self
                 .v2
                 .age_lsdb(&self.config, elapsed_secs, now_ms, actions);
-            let aged_v3 = self.v3.age_lsdb(self.config.router_id, elapsed_secs);
+            let aged_v3 = self.v3.age_lsdb(&self.config, elapsed_secs, actions);
             aged_out = aged_v2 || aged_v3;
         }
 

@@ -3,6 +3,7 @@
 mod exchange;
 mod flooding;
 mod hello;
+mod lsdb;
 mod originate;
 pub mod spf;
 mod transmit;
@@ -17,7 +18,7 @@ use ospf_wire::v3::{
     LsaKeyV3, LsaV3, LsrEntryV3, OspfV3Body, OspfV3Header, OspfV3Packet, OspfV3Prefix,
     RouterLinkV3, RouterLsaV3,
 };
-use ospf_wire::{ALL_SPF_ROUTERS_V6, INITIAL_SEQUENCE_NUMBER, MAX_AGE};
+use ospf_wire::{ALL_SPF_ROUTERS_V6, INITIAL_SEQUENCE_NUMBER};
 
 use crate::events::OspfAction;
 use crate::types::{
@@ -41,7 +42,7 @@ struct NeighborV3 {
 #[derive(Debug)]
 pub(crate) struct V3Engine {
     neighbors: BTreeMap<(String, Ipv4Addr), NeighborV3>,
-    lsdb: BTreeMap<LsaKeyV3, LsaV3>,
+    lsdb: BTreeMap<(lsdb::Scope, LsaKeyV3), LsaV3>,
     self_seq: i32,
 }
 
@@ -150,19 +151,6 @@ impl V3Engine {
         changed
     }
 
-    pub(crate) fn age_lsdb(&mut self, router_id: Ipv4Addr, elapsed_secs: u16) -> bool {
-        let mut aged_out = false;
-        self.lsdb.retain(|_, lsa| {
-            lsa.header.ls_age = lsa.header.ls_age.saturating_add(elapsed_secs).min(MAX_AGE);
-            if lsa.header.is_max_age() && lsa.header.advertising_router != router_id {
-                aged_out = true;
-                return false;
-            }
-            true
-        });
-        aged_out
-    }
-
     pub(crate) fn on_link_down(&mut self, iface_name: &str) {
         self.neighbors.retain(|(i, _), _| i != iface_name);
     }
@@ -214,6 +202,14 @@ impl V3Engine {
         {
             return false;
         }
+        if !matches!(pkt.body, OspfV3Body::Hello(_))
+            && !self
+                .neighbors
+                .get(&(iface.name.clone(), peer_rid))
+                .is_some_and(|n| n.src_ip == src && n.state >= NeighborState::ExStart)
+        {
+            return false;
+        }
         match pkt.body {
             OspfV3Body::Hello(h) => {
                 self.handle_hello(config, iface, peer_rid, src, &h, now_ms, actions);
@@ -236,7 +232,24 @@ impl V3Engine {
             .filter(|(_, n)| n.state == NeighborState::Full)
             .map(|(k, n)| (k.clone(), n.src_ip))
             .collect();
-        spf::compute_spf_v3(config.router_id, &self.lsdb, &config.interfaces, &peer_ll)
+        let mut routes = BTreeMap::new();
+        for area in crate::v2::originate::active_areas(config, false) {
+            let db = self
+                .lsdb
+                .iter()
+                .filter(|((scope, _), _)| *scope == lsdb::Scope::Area(area))
+                .map(|((_, k), v)| (*k, v.clone()))
+                .collect();
+            for route in spf::compute_spf_v3(config.router_id, &db, &config.interfaces, &peer_ll) {
+                crate::rib::insert_route(
+                    &mut routes,
+                    route.prefix,
+                    route.metric,
+                    &route.nexthops.into_iter().collect(),
+                );
+            }
+        }
+        crate::rib::finalize_routes(routes)
     }
 
     fn promote_neighbor_full(

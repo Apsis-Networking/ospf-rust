@@ -54,3 +54,4 @@ is present in the daemon.
 
 - RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
 - RFC 5340 Network, Inter-Area-Prefix, Inter-Area-Router, AS-External and NSSA LSAs have wire codecs. Election, origination and route calculation for these types remain open.
+- OSPFv3 database exchange and flooding separate link, area and AS scopes. Local LSAs refresh and obsolete advertisements flush. Reliable retransmission and database exchange pagination remain open.

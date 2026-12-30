@@ -325,6 +325,14 @@ fn three_router_dual_stack_chain_converges_and_installs_routes() {
     let r1 = &bus.routers["R1"];
     let snap = r1.snapshot(bus.now_ms);
     assert_eq!(snap.neighbors.len(), 2); // 1 IPv4 + 1 IPv6
+    assert_eq!(
+        snap.lsdb
+            .iter()
+            .filter(|l| l.family == "ipv6" && l.ls_type == 8)
+            .count(),
+        2,
+        "link LSAs must stay on the originating link"
+    );
     assert!(
         snap.neighbors
             .iter()

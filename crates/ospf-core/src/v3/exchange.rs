@@ -22,7 +22,10 @@ impl V3Engine {
         };
         for hdr in &dbd.lsa_headers {
             let lsa_key = hdr.key();
-            let need = match self.lsdb.get(&lsa_key) {
+            let Some(scope) = super::lsdb::scope(config, iface, lsa_key) else {
+                continue;
+            };
+            let need = match self.lsdb.get(&(scope, lsa_key)) {
                 None => true,
                 Some(existing) => hdr.cmp_freshness(&existing.header) == Ordering::Greater,
             };
@@ -46,7 +49,12 @@ impl V3Engine {
                 dbd.dd_seq_number
             };
             let is_master = nbr.is_master;
-            let headers: Vec<LsaHeaderV3> = self.lsdb.values().map(|l| l.header).collect();
+            let headers: Vec<LsaHeaderV3> = self
+                .lsdb
+                .iter()
+                .filter(|((scope, k), _)| super::lsdb::scope(config, iface, *k) == Some(*scope))
+                .map(|(_, l)| l.header)
+                .collect();
             let reply = OspfV3Packet {
                 header: v3_header(config.router_id, iface),
                 body: OspfV3Body::Dbd(DbdV3 {
@@ -121,7 +129,9 @@ impl V3Engine {
                 link_state_id: e.link_state_id,
                 advertising_router: e.advertising_router,
             };
-            if let Some(lsa) = self.lsdb.get(&key) {
+            if let Some(scope) = super::lsdb::scope(config, iface, key)
+                && let Some(lsa) = self.lsdb.get(&(scope, key))
+            {
                 lsas.push(lsa.clone());
             }
         }

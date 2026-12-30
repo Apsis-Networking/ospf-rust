@@ -1,18 +1,28 @@
 //! Local topology origination.
+use super::lsdb::{Scope, Update};
 use super::{
     EngineConfig, IntraAreaPrefixLsaV3, LSA_V3_ROUTER, LinkLsaV3, LsaBodyV3, LsaV2, LsaV3,
     NeighborState, OspfV3Prefix, RouterLinkType, RouterLinkV3, RouterLsaV3, V3Engine,
 };
 impl V3Engine {
-    pub(super) fn originate_self_lsas(&mut self, config: &EngineConfig) -> Vec<LsaV3> {
+    pub(super) fn originate_self_lsas(&mut self, config: &EngineConfig) -> Vec<Update> {
         self.self_seq = LsaV2::next_seq(self.self_seq);
+        let mut desired = Vec::new();
+        let areas = crate::v2::originate::active_areas(config, false);
+        for &area in &areas {
+            desired.extend(self.area_lsas(config, area, areas.len() > 1));
+        }
+        self.reconcile(config.router_id, desired, &[0x2001, 8, 0x2009, 0x2002])
+    }
+
+    fn area_lsas(&self, config: &EngineConfig, area: std::net::Ipv4Addr, abr: bool) -> Vec<Update> {
         let seq = self.self_seq;
         let mut links = Vec::new();
         let mut prefixes = Vec::new();
         let mut generated = Vec::new();
 
         for iface in &config.interfaces {
-            if !iface.up {
+            if !iface.up || iface.area != area {
                 continue;
             }
             for ((name, rid), nbr) in &self.neighbors {
@@ -52,8 +62,7 @@ impl V3Engine {
                         prefixes: link_prefixes,
                     }),
                 );
-                self.lsdb.insert(link_lsa.header.key(), link_lsa.clone());
-                generated.push(link_lsa);
+                generated.push((Scope::Link(iface.if_index), link_lsa));
             }
         }
         for p in &config.connected_v6 {
@@ -71,13 +80,12 @@ impl V3Engine {
             config.router_id,
             seq,
             LsaBodyV3::Router(RouterLsaV3 {
-                flags: 0,
+                flags: u8::from(abr),
                 options: 0x13,
                 links,
             }),
         );
-        self.lsdb.insert(r_lsa.header.key(), r_lsa.clone());
-        generated.push(r_lsa);
+        generated.push((Scope::Area(area), r_lsa));
 
         let iap_lsa = LsaV3::new(
             0,
@@ -91,8 +99,7 @@ impl V3Engine {
                 prefixes,
             }),
         );
-        self.lsdb.insert(iap_lsa.header.key(), iap_lsa.clone());
-        generated.push(iap_lsa);
+        generated.push((Scope::Area(area), iap_lsa));
         generated
     }
 }

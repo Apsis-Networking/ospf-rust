@@ -1,13 +1,13 @@
 //! Flooding to adjacent neighbors.
 use super::{
-    EngineConfig, Ipv4Addr, LsaV3, NeighborState, OspfAction, OspfV3Body, OspfV3Packet, V3Engine,
+    EngineConfig, Ipv4Addr, NeighborState, OspfAction, OspfV3Body, OspfV3Packet, V3Engine,
     v3_header,
 };
 impl V3Engine {
     pub(super) fn flood(
         &self,
         config: &EngineConfig,
-        lsas: &[LsaV3],
+        lsas: &[super::lsdb::Update],
         exclude: Option<(&str, Ipv4Addr)>,
         actions: &mut Vec<OspfAction>,
     ) {
@@ -27,9 +27,19 @@ impl V3Engine {
             let Some(local_ll) = iface.ipv6_link_local else {
                 continue;
             };
+            let visible: Vec<_> = lsas
+                .iter()
+                .filter(|(scope, l)| {
+                    super::lsdb::scope(config, iface, l.header.key()) == Some(*scope)
+                })
+                .map(|(_, l)| l.clone())
+                .collect();
+            if visible.is_empty() {
+                continue;
+            }
             let pkt = OspfV3Packet {
                 header: v3_header(config.router_id, iface),
-                body: OspfV3Body::Lsu(lsas.to_vec()),
+                body: OspfV3Body::Lsu(visible),
             };
             actions.push(OspfAction::SendV3 {
                 iface: iface_name.clone(),
