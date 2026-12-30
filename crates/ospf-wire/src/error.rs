@@ -58,4 +58,7 @@ pub enum WireError {
     /// Invalid Router-LSA link type.
     #[error("invalid router link type: {0}")]
     InvalidLinkType(u8),
+    /// OSPFv2 packet authentication failed (RFC 2328 Appendix D).
+    #[error("OSPFv2 authentication failed: {0}")]
+    AuthenticationFailed(&'static str),
 }

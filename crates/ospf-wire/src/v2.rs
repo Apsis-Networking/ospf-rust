@@ -411,6 +411,36 @@ impl LsaV2 {
         lsa
     }
 
+    /// Construct a fresh Type-4 ASBR-Summary-LSA and compute its `length` and checksum.
+    #[must_use]
+    pub fn new_asbr_summary(
+        ls_age: u16,
+        options: u8,
+        asbr_router_id: Ipv4Addr,
+        advertising_router: Ipv4Addr,
+        ls_sequence_number: i32,
+        metric: u32,
+    ) -> Self {
+        let mut lsa = Self {
+            header: LsaHeaderV2 {
+                ls_age,
+                options,
+                ls_type: crate::LS_TYPE_SUMMARY_ASBR,
+                link_state_id: asbr_router_id,
+                advertising_router,
+                ls_sequence_number,
+                ls_checksum: 0,
+                length: 0,
+            },
+            body: LsaBodyV2::Summary(SummaryLsaV2 {
+                network_mask: Ipv4Addr::UNSPECIFIED,
+                metric: metric.min(crate::LS_INFINITY),
+            }),
+        };
+        lsa.finalize();
+        lsa
+    }
+
     /// Recompute `header.length` and `header.ls_checksum` from the current body.
     pub fn finalize(&mut self) {
         let mut buf = Vec::new();
@@ -633,6 +663,13 @@ impl OspfV2Packet {
     /// Encode this OSPFv2 packet into wire bytes, populating length and checksum.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_inner(false)
+    }
+
+    /// Encode this OSPFv2 packet, optionally leaving the header checksum zeroed
+    /// (used for RFC 2328 Appendix D cryptographic authentication).
+    #[must_use]
+    pub(crate) fn encode_inner(&self, zero_checksum: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(64);
         let ptype = match &self.body {
             OspfV2Body::Hello(_) => PacketType::Hello,
@@ -695,8 +732,10 @@ impl OspfV2Packet {
 
         let total_len = u16::try_from(out.len()).unwrap_or(u16::MAX);
         out[2..4].copy_from_slice(&total_len.to_be_bytes());
-        let csum = ospfv2_checksum(&out);
-        out[12..14].copy_from_slice(&csum.to_be_bytes());
+        if !zero_checksum {
+            let csum = ospfv2_checksum(&out);
+            out[12..14].copy_from_slice(&csum.to_be_bytes());
+        }
         out
     }
 
@@ -706,6 +745,15 @@ impl OspfV2Packet {
     ///
     /// Returns [`WireError`] on truncation, version mismatch, bad checksum, or malformed payload.
     pub fn decode(buf: &[u8]) -> Result<Self, WireError> {
+        Self::decode_inner(buf, true)
+    }
+
+    /// Decode an OSPFv2 packet with optional header checksum verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WireError`] on truncation, version mismatch, bad checksum, or malformed payload.
+    pub(crate) fn decode_inner(buf: &[u8], verify_checksum: bool) -> Result<Self, WireError> {
         if buf.len() < 24 {
             return Err(WireError::Truncated {
                 context: "OSPFv2 header",
@@ -728,14 +776,16 @@ impl OspfV2Packet {
             });
         }
         let pkt = &buf[..declared];
-        let actual_csum = u16::from_be_bytes([pkt[12], pkt[13]]);
-        let expected_csum = ospfv2_checksum(pkt);
-        if actual_csum != expected_csum {
-            return Err(WireError::InvalidChecksum {
-                kind: "OSPFv2",
-                expected: expected_csum,
-                actual: actual_csum,
-            });
+        if verify_checksum {
+            let actual_csum = u16::from_be_bytes([pkt[12], pkt[13]]);
+            let expected_csum = ospfv2_checksum(pkt);
+            if actual_csum != expected_csum {
+                return Err(WireError::InvalidChecksum {
+                    kind: "OSPFv2",
+                    expected: expected_csum,
+                    actual: actual_csum,
+                });
+            }
         }
 
         let mut authentication = [0u8; 8];
