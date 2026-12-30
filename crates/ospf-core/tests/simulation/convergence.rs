@@ -271,3 +271,12 @@ fn v3_router_fragments() -> Result {
     assert_eq!(v3_paths(true, 19)?, expected);
     Ok(())
 }
+
+#[test]
+fn v3_transit_capability() -> Result {
+    assert_eq!(v3_paths(false, 19)?.len(), 1);
+    assert!(v3_paths(false, 18)?.is_empty());
+    let r = v3_paths(false, 3)?;
+    assert!(r.is_empty(), "{r:?}");
+    Ok(())
+}

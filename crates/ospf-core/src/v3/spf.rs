@@ -200,19 +200,21 @@ fn adjacent(
             let Some(router) = routers.get(id) else {
                 return false;
             };
-            router.links.iter().any(|back| {
-                if back.link_type != link.link_type {
-                    return false;
-                }
-                if link.link_type == RouterLinkType::Transit {
-                    back.neighbor_router_id == dr
-                        && back.neighbor_interface_id == link.neighbor_interface_id
-                } else {
-                    back.neighbor_router_id == from
-                        && back.neighbor_interface_id == link.interface_id
-                        && back.interface_id == link.neighbor_interface_id
-                }
-            })
+            // RFC 5340 section 4.8.1 requires both R and V6.
+            router.options & 0x11 == 0x11
+                && router.links.iter().any(|back| {
+                    if back.link_type != link.link_type {
+                        return false;
+                    }
+                    if link.link_type == RouterLinkType::Transit {
+                        back.neighbor_router_id == dr
+                            && back.neighbor_interface_id == link.neighbor_interface_id
+                    } else {
+                        back.neighbor_router_id == from
+                            && back.neighbor_interface_id == link.interface_id
+                            && back.interface_id == link.neighbor_interface_id
+                    }
+                })
         })
         .collect()
 }
