@@ -82,6 +82,7 @@ impl V3Engine {
             seq,
             LsaBodyV3::Router(RouterLsaV3 {
                 flags: u8::from(abr)
+                    | if abr { config.nt_flag(area) } else { 0 }
                     | (u8::from(
                         config.redistribute_connected
                             || abr

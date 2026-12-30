@@ -44,6 +44,7 @@ use crate::v2::virtual_link::{
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
 pub(crate) struct V2Engine {
+    pub(crate) translators: crate::nssa::Election,
     pub(crate) ifaces: BTreeMap<String, InterfaceRuntime>,
     pub(crate) vlinks: Vec<VirtualLinkRuntime>,
     pub(crate) neighbors: BTreeMap<(String, Ipv4Addr), NeighborV2>,
@@ -60,6 +61,7 @@ impl V2Engine {
         let mut neighbors = BTreeMap::new();
         sync_virtual_links(config, &mut vlinks, &mut neighbors);
         let mut eng = Self {
+            translators: crate::nssa::Election::default(),
             ifaces,
             vlinks,
             neighbors,
@@ -339,12 +341,20 @@ impl V2Engine {
             now_ms,
             &mut self.lsdb,
         );
+        let transit = spf_out
+            .asbr_candidates
+            .iter()
+            .filter(|r| config.area_type(r.source_area) == crate::AreaType::Normal)
+            .map(|r| r.asbr_id)
+            .collect();
+        self.translators
+            .elect(config, now_ms, spf_out.borders.iter().copied(), &transit);
         external::sync_externals(
             config,
             now_ms,
             &mut self.lsdb,
             &mut summaries,
-            Some(&spf_out),
+            Some((&spf_out, &self.translators)),
         );
         if !summaries.is_empty() {
             self.flood_pairs(config, summaries, now_ms, actions);

@@ -44,6 +44,7 @@ fn chain(
                 ipv6_enabled: true,
                 spf_delay: fast_spf(),
                 areas: vec![AreaConfig {
+                    translator: ospf_core::TranslatorPolicy::default(),
                     id: area,
                     area_type,
                     ranges: vec![],

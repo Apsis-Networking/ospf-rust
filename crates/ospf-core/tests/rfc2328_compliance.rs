@@ -460,6 +460,13 @@ fn nssa_type7_translation_and_scope() -> Result<(), Box<dyn std::error::Error>> 
 }
 
 fn border_network(area_type: AreaType) -> MultiNetBus {
+    configured_border(area_type, vec![])
+}
+
+fn configured_border(
+    area_type: AreaType,
+    type7_ranges: Vec<ospf_core::TranslationRange>,
+) -> MultiNetBus {
     let mut bus = MultiNetBus::new();
     let area0 = Ipv4Addr::UNSPECIFIED;
     let area1 = Ipv4Addr::new(0, 0, 0, 1);
@@ -469,6 +476,10 @@ fn border_network(area_type: AreaType) -> MultiNetBus {
     let r3 = Ipv4Addr::new(10, 255, 0, 3);
 
     let stub_cfg = AreaConfig {
+        translator: ospf_core::TranslatorPolicy {
+            type7_ranges,
+            ..Default::default()
+        },
         id: area1,
         area_type,
         ranges: vec![],
@@ -849,4 +860,30 @@ fn virtual_link_bridges_discontiguous_backbone_across_transit_area() {
         bus.routers["R1"].routes().iter().any(|r| r.prefix == r4_lo),
         "R1 should reach R4 loopback across virtual link"
     );
+}
+
+#[test]
+fn nssa_range_replaces_component_outside_area() -> Result<(), Box<dyn std::error::Error>> {
+    let prefix = "198.51.0.0/16".parse::<IpNet>()?;
+    let component = "198.51.100.0/24".parse::<IpNet>()?;
+    for advertise in [true, false] {
+        let bus = configured_border(
+            AreaType::Nssa,
+            vec![ospf_core::TranslationRange {
+                prefix,
+                advertise,
+                tag: 55,
+            }],
+        );
+        let outside = bus.routers["R1"].routes();
+        assert_eq!(outside.iter().any(|r| r.prefix == prefix), advertise);
+        assert!(!outside.iter().any(|r| r.prefix == component));
+        assert!(
+            bus.routers["R2"]
+                .routes()
+                .iter()
+                .any(|r| r.prefix == component)
+        );
+    }
+    Ok(())
 }

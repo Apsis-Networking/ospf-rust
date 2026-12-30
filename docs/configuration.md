@@ -174,3 +174,27 @@ Keep router clocks synchronized. The newest active signing key wins during
 overlap. Receive windows must include their signing windows. Signing windows
 must have continuous coverage through the last key. The daemon stops sending
 on the link when no signing key is valid.
+
+### NSSA translation
+
+Use `area_type: {type: nssa}` on every router in the area. Border routers
+elect a translator using reachability through both the NSSA and the transit
+topology. An elected translator continues for 40 seconds after losing the
+election by default. To force a translator and aggregate external routes,
+configure the NSSA entry on that border router as follows.
+
+```yaml
+areas:
+  - id: 0.0.0.1
+    area_type: {type: nssa}
+    translator:
+      always: true
+      stability_secs: 40
+      type7_ranges:
+        - {prefix: 198.51.0.0/16, tag: 55}
+        - {prefix: 2001:db8:1::/48, advertise: false}
+```
+
+The most specific matching Type-7 range controls translation. Suppression
+affects the Type-5 advertisements outside the area. The Type-7 components
+remain available inside the NSSA.

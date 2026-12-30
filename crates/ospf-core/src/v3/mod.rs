@@ -49,6 +49,7 @@ struct NeighborV3 {
 /// Self-contained OSPFv3 protocol state machine.
 #[derive(Debug)]
 pub(crate) struct V3Engine {
+    pub(crate) translators: crate::nssa::Election,
     lans: BTreeMap<String, crate::v2::interface::InterfaceRuntime>,
     neighbors: BTreeMap<(String, Ipv4Addr), NeighborV3>,
     lsdb: BTreeMap<(lsdb::Scope, LsaKeyV3), LsaV3>,
@@ -58,6 +59,7 @@ pub(crate) struct V3Engine {
 impl V3Engine {
     pub(crate) fn new(config: &EngineConfig) -> Self {
         let mut eng = Self {
+            translators: crate::nssa::Election::default(),
             lans: BTreeMap::new(),
             neighbors: BTreeMap::new(),
             lsdb: BTreeMap::new(),

@@ -122,6 +122,7 @@ pub fn originate_base_lsas(
         let mut flags = 0u8;
         if is_border {
             flags |= ROUTER_FLAG_B;
+            flags |= config.nt_flag(area_id);
         }
         if (is_as_boundary
             || is_border && areas.iter().any(|a| config.area_type(*a) == AreaType::Nssa))

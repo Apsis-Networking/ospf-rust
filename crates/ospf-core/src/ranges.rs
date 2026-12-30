@@ -48,6 +48,7 @@ fn aggregate_and_suppress_more_specific_ipv6_range() -> Result<(), ipnet::AddrPa
     let aggregate = "2001:db8::/32".parse()?;
     let config = EngineConfig {
         areas: vec![crate::AreaConfig {
+            translator: crate::TranslatorPolicy::default(),
             id: source,
             area_type: crate::AreaType::Normal,
             ranges: vec![

@@ -28,6 +28,7 @@ impl V3Engine {
     pub(crate) fn compute_spf(
         &mut self,
         config: &EngineConfig,
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> Vec<RouteEntry> {
         let peers = self
@@ -58,6 +59,17 @@ impl V3Engine {
         }
         let mut inter = Paths::new();
         self.summaries(config, &mut areas, &mut inter);
+        let transit = areas
+            .iter()
+            .filter(|(a, _)| config.area_type(**a) == crate::AreaType::Normal)
+            .flat_map(|(_, p)| p.routers.iter())
+            .filter(|(_, r)| r.2 & 2 != 0)
+            .map(|(id, _)| *id)
+            .collect();
+        let routers = areas
+            .iter()
+            .flat_map(|(a, p)| p.routers.iter().map(move |(id, r)| (*a, *id, r.2)));
+        self.translators.elect(config, now_ms, routers, &transit);
         self.advertise_border(config, &areas, &inter, actions);
         for (prefix, path) in inter {
             intra.entry(prefix).or_insert(path);

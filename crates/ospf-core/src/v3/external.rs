@@ -58,23 +58,7 @@ impl V3Engine {
             }
         }
         if normal {
-            for ((scope, lsa_key), lsa) in &self.lsdb {
-                if let (Scope::Area(area), LsaBodyV3::Nssa(mut ext)) = (scope, lsa.body.clone())
-                    && !lsa.header.is_max_age()
-                    && ext.prefix.prefix_options & 8 != 0
-                    && ext.forwarding.is_some()
-                    && let Some(paths) = areas.get(area)
-                    && paths.routers.contains_key(&lsa_key.advertising_router)
-                    && !paths
-                        .routers
-                        .iter()
-                        .any(|(id, r)| *id > config.router_id && r.2 & 1 != 0)
-                    && let Some(net) = destination(ext.prefix)
-                {
-                    ext.prefix.prefix_options &= !8;
-                    entries.entry((Scope::As, net)).or_insert(ext);
-                }
-            }
+            self.translate(config, areas, &mut entries);
         }
         (1u32..)
             .zip(entries)
@@ -90,5 +74,62 @@ impl V3Engine {
                 )
             })
             .collect()
+    }
+
+    fn translate(
+        &self,
+        config: &EngineConfig,
+        areas: &Areas,
+        entries: &mut BTreeMap<(Scope, IpNet), ExternalV3>,
+    ) {
+        let mut translations = BTreeMap::<_, crate::nssa::Translations>::new();
+        for ((scope, lsa_key), lsa) in &self.lsdb {
+            if let (Scope::Area(area), LsaBodyV3::Nssa(ext)) = (scope, lsa.body.clone())
+                && !lsa.header.is_max_age()
+                && ext.prefix.prefix_options & 8 != 0
+                && let Some(fa) = ext.forwarding
+                && !fa.is_unspecified()
+                && !fa.is_unicast_link_local()
+                && let Some(policy) = config.translator(*area)
+                && let Some(paths) = areas.get(area)
+                && paths
+                    .routers
+                    .get(&lsa_key.advertising_router)
+                    .is_some_and(|r| r.2 & 2 != 0)
+                && self.translators.active(*area)
+                && let Some(net) = destination(ext.prefix)
+            {
+                translations.entry(*area).or_default().add(
+                    policy,
+                    net,
+                    crate::nssa::External {
+                        type2: ext.type2,
+                        metric: ext.metric,
+                        forwarding: Some(fa.into()),
+                        tag: ext.tag,
+                    },
+                );
+            }
+        }
+
+        for area in translations.into_values() {
+            for (net, ext) in area.finish() {
+                let Some(prefix) = prefix(net) else {
+                    continue;
+                };
+                let forwarding = match ext.forwarding {
+                    Some(std::net::IpAddr::V6(ip)) => Some(ip),
+                    _ => None,
+                };
+                entries.entry((Scope::As, net)).or_insert(ExternalV3 {
+                    prefix,
+                    type2: ext.type2,
+                    metric: ext.metric,
+                    forwarding,
+                    tag: ext.tag,
+                    reference: None,
+                });
+            }
+        }
     }
 }

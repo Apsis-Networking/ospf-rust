@@ -1,7 +1,9 @@
 //! Declarative YAML/JSON configuration schema and validator for `ospfd`.
 
+mod nssa;
 mod trailer;
 mod validate;
+pub use nssa::{TranslationRange, TranslatorConfig};
 pub use trailer::{Lifetime, ScheduledKey, TrailerConfig};
 
 use std::net::Ipv4Addr;
@@ -101,6 +103,9 @@ pub struct AreaRangeFileConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaFileConfig {
+    /// Optional NSSA translation policy.
+    #[serde(default)]
+    pub translator: Option<TranslatorConfig>,
     /// 32-bit Area ID.
     pub id: Ipv4Addr,
     /// Area type (`normal` or `stub`).

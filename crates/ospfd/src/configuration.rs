@@ -21,6 +21,23 @@ fn map_areas_and_vlinks(file_cfg: &OspfConfig) -> (Vec<AreaConfig>, Vec<VirtualL
         .areas
         .iter()
         .map(|a| AreaConfig {
+            translator: a
+                .translator
+                .as_ref()
+                .map(|t| ospf_core::TranslatorPolicy {
+                    always: t.always,
+                    stability_secs: t.stability_secs,
+                    type7_ranges: t
+                        .type7_ranges
+                        .iter()
+                        .map(|r| ospf_core::TranslationRange {
+                            prefix: r.prefix,
+                            advertise: r.advertise,
+                            tag: r.tag,
+                        })
+                        .collect(),
+                })
+                .unwrap_or_default(),
             id: a.id,
             area_type: match a.area_type {
                 ConfigAreaType::Nssa => AreaType::Nssa,

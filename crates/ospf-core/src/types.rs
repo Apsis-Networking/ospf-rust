@@ -124,6 +124,9 @@ pub struct AreaRange {
 /// Per-area configuration (RFC 2328 §6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AreaConfig {
+    /// Optional NSSA election and aggregation settings.
+    #[serde(default)]
+    pub translator: crate::TranslatorPolicy,
     /// 32-bit Area ID.
     pub id: Ipv4Addr,
     /// Area type (`Normal` or `Stub`).

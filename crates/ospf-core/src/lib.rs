@@ -4,6 +4,8 @@ pub mod engine;
 pub mod events;
 mod grace;
 mod limits;
+mod nssa;
+pub use nssa::{TranslationRange, TranslatorPolicy};
 mod ranges;
 pub mod rib;
 pub mod spf_delay;

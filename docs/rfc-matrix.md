@@ -16,7 +16,7 @@ is present in the daemon.
 | RFC 2328 §3, §12.4.3, §16.2 | Multi-area routing, ABR behavior, Summary-LSA origination and processing | Implemented |
 | RFC 2328 §3.6 | Stub areas | Implemented |
 | RFC 2328 §15 | Virtual links | Implemented |
-| RFC 3101 | NSSA areas and Type-7 LSAs | Partial |
+| RFC 3101 | NSSA areas and Type-7 LSAs | Implemented |
 | RFC 2328 §12.4.4 | AS-External redistribution of connected routes | Implemented |
 | RFC 2328 §16.4 | AS-External forwarding-address handling and Type-2 metric tie-breaking | Implemented |
 | RFC 2328 §13 | Reliable flooding: LSAck processing, retransmission lists, MaxAge propagation/flush | Implemented |
@@ -53,5 +53,4 @@ is present in the daemon.
 
 ## Scope of partial implementations
 
-- RFC 3101 supports N-bit negotiation, area-scoped Type-7 flooding and routes, connected redistribution, and P-bit translation by the highest reachable ABR. Translator stability timers, forced translator roles and Type-7 address ranges remain open.
 - Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.

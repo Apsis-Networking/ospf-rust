@@ -70,7 +70,7 @@ pub struct VlinkEndpointInfo {
 #[derive(Debug, Default)]
 pub struct SpfV2Output {
     /// Reachable ABRs for NSSA translator election.
-    pub(crate) borders: BTreeSet<(Ipv4Addr, Ipv4Addr)>,
+    pub(crate) borders: Vec<(Ipv4Addr, Ipv4Addr, u8)>,
     /// Final sorted IPv4 routing table entries.
     pub routes: Vec<RouteEntry>,
     /// Intra-area & inter-area routes eligible for ABR Type-3 Summary origination.
@@ -99,6 +99,7 @@ pub fn compute_full_spf_v2(
         .collect();
 
     let mut net_table: BTreeMap<Ipv4Net, RouteRecord> = BTreeMap::new();
+    let mut borders = Vec::new();
     let mut border_routers: BTreeMap<(Ipv4Addr, Ipv4Addr), RouterPath> = BTreeMap::new();
     let mut asbr_table: BTreeMap<Ipv4Addr, Vec<RouterPath>> = BTreeMap::new();
     let mut summary_candidates: Vec<SummaryCandidate> = Vec::new();
@@ -161,6 +162,7 @@ pub fn compute_full_spf_v2(
 
         for r in area_res.routers {
             if (r.flags & ROUTER_FLAG_B) != 0 {
+                borders.push((area_id, r.router_id, r.flags));
                 border_routers.insert(
                     (area_id, r.router_id),
                     RouterPath {
@@ -259,7 +261,7 @@ pub fn compute_full_spf_v2(
         .collect();
 
     SpfV2Output {
-        borders: border_routers.keys().copied().collect(),
+        borders,
         routes,
         summary_candidates,
         asbr_candidates,

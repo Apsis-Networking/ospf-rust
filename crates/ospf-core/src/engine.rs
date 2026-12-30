@@ -189,7 +189,8 @@ impl OspfEngine {
             aged_out = aged_v2 || aged_v3;
         }
 
-        if changed_v2 || changed_v3 || aged_out {
+        let expired = self.v2.translators.expire(now_ms) | self.v3.translators.expire(now_ms);
+        if changed_v2 || changed_v3 || aged_out || expired {
             self.spf_delay.trigger(now_ms);
         }
 
@@ -308,7 +309,7 @@ impl OspfEngine {
     fn run_spf(&mut self, now_ms: u64, actions: &mut Vec<OspfAction>) {
         let mut new_rib = self.v2.compute_spf(&self.config, now_ms, actions);
         if self.config.ipv6_enabled {
-            new_rib.extend(self.v3.compute_spf(&self.config, actions));
+            new_rib.extend(self.v3.compute_spf(&self.config, now_ms, actions));
         }
         new_rib.sort_by(|a, b| a.prefix.cmp(&b.prefix));
         let updates = diff_rib(&self.installed_rib, &new_rib);

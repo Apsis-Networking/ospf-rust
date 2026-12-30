@@ -58,45 +58,13 @@ pub(super) fn sync_externals(
     now_ms: u64,
     lsdb: &mut LsdbV2,
     out: &mut Vec<(Option<Ipv4Addr>, LsaV2)>,
-    spf: Option<&super::spf::SpfV2Output>,
+    spf: Option<(&super::spf::SpfV2Output, &crate::nssa::Election)>,
 ) {
     let areas = active_areas(config, false);
     let normal = areas.iter().any(|a| !is_stub_area(config, *a));
     let mut desired = local_externals(config, &areas, normal);
-    if normal && let Some(paths) = spf {
-        for (&area, db) in &lsdb.areas {
-            if config.area_type(area) != AreaType::Nssa
-                || !areas.contains(&area)
-                || paths
-                    .borders
-                    .iter()
-                    .any(|(a, r)| *a == area && *r > config.router_id)
-            {
-                continue;
-            }
-            for entry in db.values() {
-                let h = entry.lsa.header;
-                if h.ls_type != 7 || h.is_max_age() || h.options & ospf_wire::OPT_NP == 0 {
-                    continue;
-                }
-                if let LsaBodyV2::AsExternal(ext) = &entry.lsa.body
-                    && !ext.forwarding_address.is_unspecified()
-                    && paths
-                        .asbr_candidates
-                        .iter()
-                        .any(|r| r.source_area == area && r.asbr_id == h.advertising_router)
-                    && paths.summary_candidates.iter().any(|r| {
-                        r.source_area == area
-                            && (u32::from(ext.forwarding_address) & u32::from(r.mask))
-                                == u32::from(r.network)
-                    })
-                {
-                    desired
-                        .entry((None, h.link_state_id))
-                        .or_insert((OPT_E, ext.clone()));
-                }
-            }
-        }
+    if normal && let Some((paths, election)) = spf {
+        translate(config, lsdb, paths, election, &mut desired);
     }
     let stale: Vec<_> = lsdb
         .areas
@@ -151,5 +119,72 @@ pub(super) fn sync_externals(
         lsa.finalize();
         lsdb.install(area, lsa.clone(), now_ms);
         out.push((scope, lsa));
+    }
+}
+
+fn translate(
+    config: &EngineConfig,
+    lsdb: &LsdbV2,
+    paths: &super::spf::SpfV2Output,
+    election: &crate::nssa::Election,
+    desired: &mut ExternalMap,
+) {
+    for (&area, db) in &lsdb.areas {
+        if config.area_type(area) != AreaType::Nssa || !election.active(area) {
+            continue;
+        }
+        let Some(policy) = config.translator(area) else {
+            continue;
+        };
+        let mut translations = crate::nssa::Translations::default();
+        for entry in db.values() {
+            let h = entry.lsa.header;
+            if h.ls_type != 7 || h.is_max_age() || h.options & ospf_wire::OPT_NP == 0 {
+                continue;
+            }
+            if let LsaBodyV2::AsExternal(ext) = &entry.lsa.body
+                && !ext.forwarding_address.is_unspecified()
+                && paths
+                    .asbr_candidates
+                    .iter()
+                    .any(|r| r.source_area == area && r.asbr_id == h.advertising_router)
+                && paths.summary_candidates.iter().any(|r| {
+                    r.source_area == area
+                        && (u32::from(ext.forwarding_address) & u32::from(r.mask))
+                            == u32::from(r.network)
+                })
+                && let Ok(net) = ipnet::Ipv4Net::with_netmask(h.link_state_id, ext.network_mask)
+            {
+                translations.add(
+                    policy,
+                    net.trunc().into(),
+                    crate::nssa::External {
+                        metric: ext.metric,
+                        type2: ext.external_type2,
+                        forwarding: Some(ext.forwarding_address.into()),
+                        tag: Some(ext.external_route_tag),
+                    },
+                );
+            }
+        }
+        for (net, ext) in translations.finish() {
+            let ipnet::IpNet::V4(net) = net else {
+                continue;
+            };
+            let forwarding_address = match ext.forwarding {
+                Some(std::net::IpAddr::V4(ip)) => ip,
+                _ => Ipv4Addr::UNSPECIFIED,
+            };
+            desired.entry((None, net.network())).or_insert((
+                OPT_E,
+                AsExternalLsaV2 {
+                    network_mask: net.netmask(),
+                    external_type2: ext.type2,
+                    metric: ext.metric,
+                    forwarding_address,
+                    external_route_tag: ext.tag.unwrap_or_default(),
+                },
+            ));
+        }
     }
 }

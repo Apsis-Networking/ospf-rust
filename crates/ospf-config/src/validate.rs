@@ -57,6 +57,9 @@ pub(crate) fn validate_config(cfg: &OspfConfig) -> Result<(), ConfigError> {
 fn validate_areas(cfg: &OspfConfig) -> Result<BTreeMap<Ipv4Addr, &ConfigAreaType>, ConfigError> {
     let mut area_types = BTreeMap::new();
     for area in &cfg.areas {
+        if area.translator.is_some() && area.area_type != ConfigAreaType::Nssa {
+            return Err(ConfigError::Validation("translator requires NSSA".into()));
+        }
         if area_types.insert(area.id, &area.area_type).is_some() {
             return Err(ConfigError::Validation(format!(
                 "duplicate area configuration: {}",
