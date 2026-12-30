@@ -456,3 +456,40 @@ fn v2_pending_request_version() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v2_replies_to_older_lsa_with_newer_copy() -> Result {
+    let mut a = cfg(1)?;
+    let mut bus = pair(a.clone(), cfg(2)?);
+    a.interfaces[0].cost = 11;
+    let now_ms = bus.now_ms;
+    let e = bus.routers.get_mut("a").ok_or("a")?;
+    let actions = e.handle_event(OspfEvent::ConfigUpdated {
+        config: a.clone(),
+        now_ms,
+    });
+    let mut older = None;
+    for action in actions {
+        if let OspfAction::SendV2 { iface, dst, bytes } = action {
+            older = Some(OspfEvent::PacketV2 {
+                iface,
+                dst,
+                src: "10.0.0.1".parse()?,
+                ttl: Some(1),
+                bytes,
+                now_ms: now_ms + 3000,
+            });
+        }
+    }
+    a.interfaces[0].cost = 12;
+    reload(&mut bus, "a", a);
+    advance(&mut bus, 3);
+    let b = bus.routers.get_mut("b").ok_or("b")?;
+    let actions = b.handle_event(older.ok_or("no update")?);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a,OspfAction::SendV2{bytes,..} if bytes.get(1)==Some(&4)))
+    );
+    Ok(())
+}

@@ -23,6 +23,8 @@ pub struct LsuOutcome {
     pub direct_acks: Vec<LsaHeaderV2>,
     /// Self-originated LSAs received with a newer sequence number that need re-origination/flush.
     pub self_conflicts: Vec<(Option<Ipv4Addr>, LsaV2)>,
+    /// Current instances to return directly to the sender.
+    pub newer_copies: Vec<LsaV2>,
     /// True if LSDB content changed (triggers SPF).
     pub lsdb_changed: bool,
 }
@@ -123,7 +125,13 @@ pub fn process_received_lsas(
                 }
             }
             Ordering::Less => {
-                // Older than our LSDB copy: still remove from request list if present.
+                if let Some(current) = lsdb.get(area_id, &key)
+                    && !(current.lsa.header.is_max_age()
+                        && current.lsa.header.ls_sequence_number == i32::MAX)
+                    && !lsdb.within_min_ls_arrival(area_id, &key, now_ms)
+                {
+                    out.newer_copies.push(current.lsa.clone());
+                }
                 if let Some(nbr) = neighbors.get_mut(&nbr_key) {
                     nbr.ls_request_list.remove(&key);
                 }
@@ -260,7 +268,7 @@ pub fn flood_scoped(
     }
 }
 
-fn age_for_transmit(lsas: &[LsaV2], transmit_delay: u16) -> Vec<LsaV2> {
+pub(super) fn age_for_transmit(lsas: &[LsaV2], transmit_delay: u16) -> Vec<LsaV2> {
     lsas.iter()
         .map(|l| {
             let mut cloned = l.clone();

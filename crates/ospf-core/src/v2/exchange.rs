@@ -161,6 +161,21 @@ impl V2Engine {
             &mut self.neighbors,
         );
 
+        if !outcome.newer_copies.is_empty() {
+            let body = OspfV2Body::Lsu(super::flooding::age_for_transmit(
+                &outcome.newer_copies,
+                iface.transmit_delay,
+            ));
+            self.send_packet(
+                iface,
+                src,
+                &OspfV2Packet {
+                    header: v2_header(config.router_id, iface.area),
+                    body,
+                },
+                actions,
+            );
+        }
         outcome.direct_acks.extend(grace_acks);
         if outcome.lsdb_changed {
             for n in self.neighbors.values_mut() {
