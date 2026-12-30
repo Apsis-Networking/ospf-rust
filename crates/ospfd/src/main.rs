@@ -25,6 +25,7 @@ use sockets::{Sockets, apply_actions};
 mod access;
 mod control;
 mod privilege;
+mod sandbox;
 use access::prepare_socket_listener;
 #[cfg(test)]
 use control::to_rpc_ok;
@@ -129,6 +130,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     sockets.open_associations(&file_cfg)?;
 
     let listener = prepare_socket_listener(&cli.control_socket)?;
+    sandbox::install()?;
     info!(
         router_id = %engine_cfg.router_id,
         socket = %cli.control_socket.display(),

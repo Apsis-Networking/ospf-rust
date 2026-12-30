@@ -122,3 +122,8 @@ Use `--run-as 1001:1001` to clear supplementary groups and switch to a
 dedicated numeric UID and GID. Without this option the launch UID remains.
 Grant the service account read access to configuration and write access to
 the private control and epoch directories.
+
+The daemon installs a Linux seccomp allowlist before serving clients. Setup
+fails if the kernel cannot install it. The policy permits network operations,
+control I/O, configuration reads and sequence-file updates. It excludes
+program execution, process creation and namespace changes.

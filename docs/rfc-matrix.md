@@ -47,7 +47,7 @@ is present in the daemon.
 | Control plane | Bounded RPC reads, request timeouts, and non-blocking connection handling | Implemented |
 | Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Implemented |
 | Process | Privilege/capability drop after opening raw sockets and netlink | Implemented |
-| Process | Seccomp/sandboxing for the daemon process | Unimplemented |
+| Process | Seccomp/sandboxing for the daemon process | Implemented |
 | Resource control | Neighbor/LSDB size limits, packet rate limiting, and SPF churn protection | Unimplemented |
 | Kernel events | Runtime interface/link-state and address-change monitoring via rtnetlink | Unimplemented |
 
