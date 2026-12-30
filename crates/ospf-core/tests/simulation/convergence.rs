@@ -573,3 +573,35 @@ fn restart_v6() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v3_transmit_delay() -> Result {
+    let mut bus = pair(cfg(1)?, cfg(2)?);
+    let mut next = cfg(1)?;
+    next.interfaces[0].transmit_delay = 4;
+    next.interfaces[0].cost = 11;
+    let actions = bus
+        .routers
+        .get_mut("a")
+        .ok_or("a")?
+        .handle_event(OspfEvent::ConfigUpdated {
+            config: next,
+            now_ms: bus.now_ms,
+        });
+    let mut seen = false;
+    for action in actions {
+        if let OspfAction::SendV3 {
+            src, dst, bytes, ..
+        } = action
+            && let ospf_wire::v3::OspfV3Body::Lsu(lsas) =
+                ospf_wire::v3::OspfV3Packet::decode(&bytes, src, dst)?.body
+        {
+            for lsa in lsas {
+                seen = true;
+                assert!(lsa.header.ls_age >= 4, "age {}", lsa.header.ls_age);
+            }
+        }
+    }
+    assert!(seen);
+    Ok(())
+}

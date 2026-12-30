@@ -48,7 +48,8 @@ fn updates(
             out,
         );
     };
-    for lsa in lsas {
+    for mut lsa in lsas {
+        lsa.header.ls_age = transmit_age(lsa.header.ls_age, iface.transmit_delay);
         let len = usize::from(lsa.header.length);
         if !batch.is_empty() && used + len > limit {
             emit(std::mem::take(&mut batch));
@@ -141,7 +142,9 @@ impl V3Engine {
                 .iter()
                 .filter(|(origin, lsa)| scope(config, iface, lsa.header.key()) == Some(*origin))
                 .map(|(_, lsa)| {
-                    neighbor.pending.insert(lsa.header.key(), lsa.header);
+                    let mut sent = lsa.header;
+                    sent.ls_age = transmit_age(sent.ls_age, iface.transmit_delay);
+                    neighbor.pending.insert(sent.key(), sent);
                     lsa.clone()
                 });
             updates(config, iface, neighbor.src_ip, visible, actions);
@@ -175,4 +178,8 @@ impl V3Engine {
             updates(config, iface, neighbor.src_ip, pending, actions);
         }
     }
+}
+
+fn transmit_age(age: u16, delay: u16) -> u16 {
+    age.saturating_add(delay).min(ospf_wire::MAX_AGE)
 }
