@@ -113,6 +113,8 @@ pub struct LsaV2 {
     pub header: LsaHeaderV2,
     /// Typed LSA body.
     pub body: LsaBodyV2,
+    // Legacy TOS records keyed by link index (zero for summaries and externals).
+    tos: std::collections::BTreeMap<usize, Vec<u8>>,
 }
 
 impl LsaV2 {
@@ -134,6 +136,7 @@ impl LsaV2 {
             LsaBodyV2::Unknown(_) => 10,
         };
         let mut lsa = Self {
+            tos: std::collections::BTreeMap::new(),
             header: LsaHeaderV2 {
                 ls_age,
                 options,
@@ -161,6 +164,7 @@ impl LsaV2 {
         metric: u32,
     ) -> Self {
         let mut lsa = Self {
+            tos: std::collections::BTreeMap::new(),
             header: LsaHeaderV2 {
                 ls_age,
                 options,
@@ -210,12 +214,14 @@ impl LsaV2 {
                 out.push(0);
                 let count = u16::try_from(r.links.len()).unwrap_or(u16::MAX);
                 out.extend_from_slice(&count.to_be_bytes());
-                for link in &r.links {
+                for (idx, link) in r.links.iter().enumerate() {
+                    let tos = self.tos.get(&idx).map_or(&[][..], Vec::as_slice);
                     out.extend_from_slice(&link.link_id.octets());
                     out.extend_from_slice(&link.link_data.octets());
                     out.push(link.link_type as u8);
-                    out.push(0); // TOS count = 0
+                    out.push(u8::try_from(tos.len() / 4).unwrap_or_default());
                     out.extend_from_slice(&link.metric.to_be_bytes());
+                    out.extend_from_slice(tos);
                 }
             }
             LsaBodyV2::Network(n) => {
@@ -238,6 +244,11 @@ impl LsaV2 {
                 out.extend_from_slice(&e.external_route_tag.to_be_bytes());
             }
             LsaBodyV2::Unknown(bytes) => out.extend_from_slice(bytes),
+        }
+        if matches!(self.body, LsaBodyV2::Summary(_) | LsaBodyV2::AsExternal(_))
+            && let Some(tos) = self.tos.get(&0)
+        {
+            out.extend_from_slice(tos);
         }
     }
 
@@ -265,14 +276,23 @@ impl LsaV2 {
             });
         }
         let payload = &lsa_slice[LsaHeaderV2::LEN..];
+        let mut tos = std::collections::BTreeMap::new();
         let body = match header.ls_type {
-            1 => LsaBodyV2::Router(decode_router_lsa_v2(payload)?),
+            1 => LsaBodyV2::Router(decode_router_lsa_v2(payload, &mut tos)?),
             2 => LsaBodyV2::Network(decode_network_lsa_v2(payload)?),
             3 | 4 => LsaBodyV2::Summary(decode_summary_lsa_v2(payload)?),
             5 | 7 => LsaBodyV2::AsExternal(decode_as_external_lsa_v2(payload)?),
             _ => LsaBodyV2::Unknown(payload.to_vec()),
         };
-        Ok((Self { header, body }, len))
+        let base = match header.ls_type {
+            3 | 4 => 8,
+            5 | 7 => 16,
+            _ => payload.len(),
+        };
+        if payload.len() > base {
+            tos.insert(0, payload[base..].to_vec());
+        }
+        Ok((Self { header, body, tos }, len))
     }
 
     /// Return the next valid LSA sequence number.
@@ -283,5 +303,42 @@ impl LsaV2 {
         } else {
             current.wrapping_add(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+    #[test]
+    fn tos_roundtrip() -> Result {
+        let id = Ipv4Addr::from(2);
+        let lsa = LsaV2::new(
+            0,
+            2,
+            id,
+            id,
+            1,
+            LsaBodyV2::Router(RouterLsaV2 {
+                flags: 0,
+                links: vec![RouterLinkV2 {
+                    link_id: "10.0.0.0".parse()?,
+                    link_type: RouterLinkType::Stub,
+                    link_data: "255.255.255.0".parse()?,
+                    metric: 10,
+                }],
+            }),
+        );
+        let mut bytes = vec![];
+        lsa.encode_into(&mut bytes);
+        bytes[33] = 1;
+        bytes.extend([8, 0, 0, 23]);
+        bytes[18..20].copy_from_slice(&40u16.to_be_bytes());
+        let sum = crate::checksum::fletcher16(&bytes[2..], 14);
+        bytes[16..18].copy_from_slice(&sum.to_be_bytes());
+        let mut copy = vec![];
+        LsaV2::decode(&bytes)?.0.encode_into(&mut copy);
+        assert_eq!(copy, bytes);
+        Ok(())
     }
 }

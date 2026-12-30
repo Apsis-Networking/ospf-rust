@@ -3,7 +3,10 @@ use super::{
     AsExternalLsaV2, Ipv4Addr, NetworkLsaV2, RouterLinkType, RouterLinkV2, RouterLsaV2,
     SummaryLsaV2, WireError,
 };
-pub(super) fn decode_router_lsa_v2(buf: &[u8]) -> Result<RouterLsaV2, WireError> {
+pub(super) fn decode_router_lsa_v2(
+    buf: &[u8],
+    tos: &mut std::collections::BTreeMap<usize, Vec<u8>>,
+) -> Result<RouterLsaV2, WireError> {
     if buf.len() < 4 {
         return Err(WireError::Truncated {
             context: "Router-LSA header",
@@ -15,7 +18,7 @@ pub(super) fn decode_router_lsa_v2(buf: &[u8]) -> Result<RouterLsaV2, WireError>
     let num_links = usize::from(u16::from_be_bytes([buf[2], buf[3]]));
     let mut offset = 4;
     let mut links = Vec::with_capacity(num_links.min(buf.len() / 12));
-    for _ in 0..num_links {
+    for idx in 0..num_links {
         if offset + 12 > buf.len() {
             return Err(WireError::Truncated {
                 context: "Router-LSA link",
@@ -46,6 +49,9 @@ pub(super) fn decode_router_lsa_v2(buf: &[u8]) -> Result<RouterLsaV2, WireError>
                 needed: offset + tos_bytes,
                 actual: buf.len(),
             });
+        }
+        if tos_bytes != 0 {
+            tos.insert(idx, buf[offset..offset + tos_bytes].to_vec());
         }
         offset += tos_bytes;
         links.push(RouterLinkV2 {
