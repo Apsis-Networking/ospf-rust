@@ -92,3 +92,12 @@ fn priority_reload() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v3_loopback() -> Result {
+    let mut a = cfg(1)?;
+    a.interfaces[0].network_type = NetworkType::Loopback;
+    let mut e = OspfEngine::new(a);
+    assert!(e.handle_event(OspfEvent::Tick { now_ms: 100 }).is_empty());
+    Ok(())
+}

@@ -231,7 +231,11 @@ impl V3Engine {
         {
             return false;
         }
-        if !config.ipv6_enabled || !iface.up || iface.passive {
+        if !config.ipv6_enabled
+            || !iface.up
+            || iface.passive
+            || iface.network_type == crate::NetworkType::Loopback
+        {
             return false;
         }
         let Ok(pkt) = OspfV3Packet::decode(bytes, src, dst) else {

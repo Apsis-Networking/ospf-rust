@@ -182,7 +182,7 @@ impl OspfEngine {
 
         let ifaces: Vec<InterfaceConfig> = self.config.interfaces.clone();
         for iface in &ifaces {
-            if !iface.up || iface.passive {
+            if !iface.up || iface.passive || iface.network_type == crate::NetworkType::Loopback {
                 continue;
             }
             let due = self.next_hello_ms.get(&iface.name).copied().unwrap_or(0);
