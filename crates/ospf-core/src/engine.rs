@@ -181,7 +181,9 @@ impl OspfEngine {
             let elapsed_secs =
                 u16::try_from((now_ms - self.last_age_ms) / 1000).unwrap_or(u16::MAX);
             self.last_age_ms = now_ms;
-            let aged_v2 = self.v2.age_lsdb(self.config.router_id, elapsed_secs);
+            let aged_v2 = self
+                .v2
+                .age_lsdb(&self.config, elapsed_secs, now_ms, actions);
             let aged_v3 = self.v3.age_lsdb(self.config.router_id, elapsed_secs);
             aged_out = aged_v2 || aged_v3;
         }
@@ -225,7 +227,7 @@ impl OspfEngine {
             self.v2.on_link_down(iface_name);
             self.v3.on_link_down(iface_name);
         }
-        self.v2.refresh_and_flood(&self.config, actions);
+        self.v2.refresh_and_flood(&self.config, now_ms, actions);
         self.v3.refresh_and_flood(&self.config, actions);
         self.spf_delay.trigger(now_ms);
     }
@@ -247,7 +249,7 @@ impl OspfEngine {
         self.spf_delay.update_config(new_config.spf_delay);
         self.config = new_config;
 
-        self.v2.refresh_and_flood(&self.config, actions);
+        self.v2.refresh_and_flood(&self.config, now_ms, actions);
         self.v3.refresh_and_flood(&self.config, actions);
         self.spf_delay.trigger(now_ms);
     }

@@ -1,7 +1,10 @@
-//! OSPFv2 (RFC 2328) protocol engine module.
+//! OSPFv2 (RFC 2328) protocol engine coordinator.
 
+pub mod flooding;
 pub mod interface;
+pub mod lsdb;
 pub mod neighbor;
+pub mod originate;
 pub mod spf;
 
 use std::cmp::Ordering;
@@ -9,31 +12,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use ospf_wire::v2::{
-    AsExternalLsaV2, HelloV2, LsaBodyV2, LsaHeaderV2, LsaKeyV2, LsaV2, LsrEntry, NetworkLsaV2,
-    OspfV2Body, OspfV2Header, OspfV2Packet, RouterLinkType, RouterLinkV2, RouterLsaV2,
+    HelloV2, LsaHeaderV2, LsaKeyV2, LsaV2, LsrEntry, OspfV2Body, OspfV2Header, OspfV2Packet,
 };
 use ospf_wire::{
-    ALL_DR_ROUTERS_V4, ALL_SPF_ROUTERS_V4, INITIAL_SEQUENCE_NUMBER, MAX_AGE, OPT_E,
-    decode_authenticated, encode_authenticated,
+    ALL_SPF_ROUTERS_V4, LS_TYPE_AS_EXTERNAL, OPT_E, decode_authenticated, encode_authenticated,
 };
 
 use crate::events::OspfAction;
 use crate::types::{
-    AreaType, EngineConfig, InterfaceConfig, InterfaceState, LsdbEntrySnapshot, NeighborSnapshot,
+    EngineConfig, InterfaceConfig, InterfaceState, LsdbEntrySnapshot, NeighborSnapshot,
     NeighborState, NetworkType, RouteEntry,
 };
+use crate::v2::flooding::{flood_scoped, is_stub_area, process_received_lsas};
 use crate::v2::interface::{
     ElectionCandidate, InterfaceRuntime, elect_dr_bdr, should_form_adjacency,
 };
+use crate::v2::lsdb::LsdbV2;
 use crate::v2::neighbor::{NeighborEvent, NeighborV2};
+use crate::v2::originate::originate_base_lsas;
 
 /// Self-contained OSPFv2 protocol engine.
 #[derive(Debug)]
 pub(crate) struct V2Engine {
     pub(crate) ifaces: BTreeMap<String, InterfaceRuntime>,
     pub(crate) neighbors: BTreeMap<(String, Ipv4Addr), NeighborV2>,
-    pub(crate) lsdb: BTreeMap<LsaKeyV2, LsaV2>,
-    pub(crate) self_seq: i32,
+    pub(crate) lsdb: LsdbV2,
 }
 
 impl V2Engine {
@@ -45,10 +48,9 @@ impl V2Engine {
         let mut eng = Self {
             ifaces,
             neighbors: BTreeMap::new(),
-            lsdb: BTreeMap::new(),
-            self_seq: INITIAL_SEQUENCE_NUMBER,
+            lsdb: LsdbV2::default(),
         };
-        let _ = eng.originate_self_lsas(config);
+        let _ = originate_base_lsas(config, &eng.ifaces, &eng.neighbors, &[], 0, &mut eng.lsdb);
         eng
     }
 
@@ -68,7 +70,7 @@ impl V2Engine {
                 dead_remaining_ms: n.dead_at_ms.saturating_sub(now_ms),
             });
         }
-        for lsa in self.lsdb.values() {
+        for lsa in self.lsdb.iter_all() {
             lsdb.push(LsdbEntrySnapshot {
                 family: "ipv4".to_string(),
                 ls_type: u16::from(lsa.header.ls_type),
@@ -81,13 +83,11 @@ impl V2Engine {
         }
     }
 
-    /// Return the current interface FSM state for `iface_name` (used in tests/diagnostics).
     #[must_use]
     pub(crate) fn interface_state(&self, iface_name: &str) -> Option<InterfaceState> {
         self.ifaces.get(iface_name).map(|rt| rt.state)
     }
 
-    /// Return `(dr, bdr)` for `iface_name`.
     #[must_use]
     pub(crate) fn interface_dr_bdr(&self, iface_name: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
         self.ifaces.get(iface_name).map(|rt| (rt.dr, rt.bdr))
@@ -102,7 +102,6 @@ impl V2Engine {
     ) -> bool {
         let mut topology_changed = false;
 
-        // 1. Check WaitTimer expirations (RFC 2328 §9.2)
         for iface in &config.interfaces {
             if !iface.up || iface.passive {
                 continue;
@@ -116,7 +115,6 @@ impl V2Engine {
             }
         }
 
-        // 2. Send periodic Hellos (multicast on P2P/Broadcast/P2MP, unicast on NBMA)
         for iface in &config.interfaces {
             if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
                 continue;
@@ -134,7 +132,6 @@ impl V2Engine {
             }
         }
 
-        // 3. Expire dead neighbors (InactivityTimer) and trigger NeighborChange on multi-access
         let expired: Vec<(String, Ipv4Addr)> = self
             .neighbors
             .iter()
@@ -162,87 +159,58 @@ impl V2Engine {
             }
         }
 
-        // 4. Retransmit unacknowledged DBD, LSR, and LSU packets (RFC 2328 §10.8 / §13.6)
         self.process_retransmissions(config, now_ms, actions);
 
         if topology_changed {
-            let lsas = self.originate_self_lsas(config);
-            self.flood(config, &lsas, None, actions);
+            self.originate_and_flood(config, now_ms, actions);
         }
         topology_changed
     }
 
-    pub(crate) fn emit_hello(
+    /// Age the LSDB by `elapsed_secs`, refresh self-originated LSAs at `LSRefreshTime`,
+    /// flood newly `MaxAge` LSAs, and flush safe `MaxAge` entries (RFC 2328 §14).
+    pub(crate) fn age_lsdb(
         &mut self,
         config: &EngineConfig,
-        iface: &InterfaceConfig,
+        elapsed_secs: u16,
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
-    ) {
-        let Some(ipv4) = iface.ipv4 else {
-            return;
-        };
-        let (dr, bdr) = self
-            .ifaces
-            .get(&iface.name)
-            .map_or((Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), |rt| {
-                (rt.dr, rt.bdr)
-            });
-        let neighbors: Vec<Ipv4Addr> = self
+    ) -> bool {
+        let has_exch_or_load = self
             .neighbors
-            .iter()
-            .filter(|((name, _), n)| name == &iface.name && n.state >= NeighborState::Init)
-            .map(|((_, rid), _)| *rid)
+            .values()
+            .any(|n| matches!(n.state, NeighborState::Exchange | NeighborState::Loading));
+        let rxmt_keys: BTreeSet<LsaKeyV2> = self
+            .neighbors
+            .values()
+            .flat_map(|n| n.ls_rxmt_list.keys().copied())
             .collect();
-        let pkt = OspfV2Packet {
-            header: v2_header(config.router_id, iface.area),
-            body: OspfV2Body::Hello(HelloV2 {
-                network_mask: ipv4.netmask(),
-                hello_interval: iface.hello_interval,
-                options: area_options(config, iface.area),
-                router_priority: iface.priority,
-                dead_interval: iface.dead_interval,
-                designated_router: dr,
-                backup_designated_router: bdr,
-                neighbors,
-            }),
-        };
+        let outcome =
+            self.lsdb
+                .age_and_maintain(config.router_id, elapsed_secs, has_exch_or_load, |k| {
+                    rxmt_keys.contains(k)
+                });
 
-        match iface.network_type {
-            NetworkType::Nbma => {
-                // RFC 2328 §9.5.1: Unicast Hellos to configured/known NBMA neighbors.
-                let mut targets: BTreeSet<Ipv4Addr> =
-                    iface.static_neighbors.iter().copied().collect();
-                for ((name, _), n) in &self.neighbors {
-                    if name == &iface.name {
-                        targets.insert(n.src_ip);
-                    }
-                }
-                for dst in targets {
-                    self.send_packet(iface, dst, &pkt, actions);
-                }
-            }
-            NetworkType::PointToMultipoint if !iface.static_neighbors.is_empty() => {
-                for &dst in &iface.static_neighbors {
-                    self.send_packet(iface, dst, &pkt, actions);
-                }
-            }
-            _ => {
-                self.send_packet(iface, ALL_SPF_ROUTERS_V4, &pkt, actions);
-            }
+        // Refresh self-originated LSAs hitting LSRefreshTime (1800s)
+        if !outcome.to_refresh.is_empty() {
+            self.originate_and_flood(config, now_ms, actions);
         }
-    }
 
-    pub(crate) fn age_lsdb(&mut self, router_id: Ipv4Addr, elapsed_secs: u16) -> bool {
-        let mut aged_out = false;
-        self.lsdb.retain(|_, lsa| {
-            lsa.header.ls_age = lsa.header.ls_age.saturating_add(elapsed_secs).min(MAX_AGE);
-            if lsa.header.is_max_age() && lsa.header.advertising_router != router_id {
-                aged_out = true;
-                return false;
-            }
-            true
-        });
-        aged_out
+        // Flood LSAs that just reached MaxAge (3600s)
+        for (scope_area, lsa) in outcome.newly_max_age {
+            flood_scoped(
+                config,
+                scope_area,
+                &[lsa],
+                None,
+                now_ms,
+                &mut self.ifaces,
+                &mut self.neighbors,
+                actions,
+            );
+        }
+
+        outcome.topology_changed
     }
 
     pub(crate) fn on_link_up(&mut self, iface: &InterfaceConfig, now_ms: u64) {
@@ -280,10 +248,10 @@ impl V2Engine {
     pub(crate) fn refresh_and_flood(
         &mut self,
         config: &EngineConfig,
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
-        let lsas = self.originate_self_lsas(config);
-        self.flood(config, &lsas, None, actions);
+        self.originate_and_flood(config, now_ms, actions);
     }
 
     pub(crate) fn on_packet(
@@ -298,7 +266,6 @@ impl V2Engine {
         if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
             return false;
         }
-        // RFC 2328 Appendix D: Authenticate and decode packet.
         let wire_auth = iface.auth.to_wire();
         let Ok((pkt, crypto_seq)) = decode_authenticated(bytes, &wire_auth) else {
             return false;
@@ -308,7 +275,6 @@ impl V2Engine {
             return false;
         }
 
-        // RFC 2328 §D.4.3: Replay protection for cryptographic authentication.
         let nbr_key = (iface.name.clone(), peer_rid);
         if let Some(seq) = crypto_seq
             && let Some(nbr) = self.neighbors.get(&nbr_key)
@@ -351,13 +317,74 @@ impl V2Engine {
             .filter(|(_, n)| n.state == NeighborState::Full)
             .map(|(k, n)| (k.clone(), n.src_ip))
             .collect();
-        // On broadcast/NBMA, transit Network-LSAs use DR IP as link_id.
         for (if_name, rt) in &self.ifaces {
             if !rt.dr.is_unspecified() {
                 peer_ips.insert((if_name.clone(), rt.dr), rt.dr);
             }
         }
-        spf::compute_spf_v2(config.router_id, &self.lsdb, &config.interfaces, &peer_ips)
+        // Single-area fallback until Step 6 lands full multi-area SPF.
+        let mut combined = self.lsdb.area_lsas_cloned(config.area);
+        for ext in self.lsdb.external_lsas_cloned() {
+            combined.insert(ext.header.key(), ext);
+        }
+        spf::compute_spf_v2(config.router_id, &combined, &config.interfaces, &peer_ips)
+    }
+
+    pub(crate) fn emit_hello(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        actions: &mut Vec<OspfAction>,
+    ) {
+        let Some(ipv4) = iface.ipv4 else {
+            return;
+        };
+        let (dr, bdr) = self
+            .ifaces
+            .get(&iface.name)
+            .map_or((Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED), |rt| {
+                (rt.dr, rt.bdr)
+            });
+        let neighbors: Vec<Ipv4Addr> = self
+            .neighbors
+            .iter()
+            .filter(|((name, _), n)| name == &iface.name && n.state >= NeighborState::Init)
+            .map(|((_, rid), _)| *rid)
+            .collect();
+        let pkt = OspfV2Packet {
+            header: v2_header(config.router_id, iface.area),
+            body: OspfV2Body::Hello(HelloV2 {
+                network_mask: ipv4.netmask(),
+                hello_interval: iface.hello_interval,
+                options: area_options(config, iface.area),
+                router_priority: iface.priority,
+                dead_interval: iface.dead_interval,
+                designated_router: dr,
+                backup_designated_router: bdr,
+                neighbors,
+            }),
+        };
+
+        match iface.network_type {
+            NetworkType::Nbma => {
+                let mut targets: BTreeSet<Ipv4Addr> =
+                    iface.static_neighbors.iter().copied().collect();
+                for ((name, _), n) in &self.neighbors {
+                    if name == &iface.name {
+                        targets.insert(n.src_ip);
+                    }
+                }
+                for dst in targets {
+                    self.send_packet(iface, dst, &pkt, actions);
+                }
+            }
+            NetworkType::PointToMultipoint if !iface.static_neighbors.is_empty() => {
+                for &dst in &iface.static_neighbors {
+                    self.send_packet(iface, dst, &pkt, actions);
+                }
+            }
+            _ => self.send_packet(iface, ALL_SPF_ROUTERS_V4, &pkt, actions),
+        }
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -372,8 +399,6 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
-        // RFC 2328 §10.5: Validate Hello parameters (network mask on broadcast/NBMA,
-        // HelloInterval, RouterDeadInterval, and E-bit matching area type).
         if hello.hello_interval != iface.hello_interval
             || hello.dead_interval != iface.dead_interval
         {
@@ -470,7 +495,6 @@ impl V2Engine {
             self.emit_hello(config, iface, actions);
         }
 
-        // RFC 2328 §10.5: Trigger BackupSeen or NeighborChange on Broadcast/NBMA.
         if matches!(
             iface.network_type,
             NetworkType::Broadcast | NetworkType::Nbma
@@ -498,8 +522,7 @@ impl V2Engine {
         }
 
         if topology_changed {
-            let lsas = self.originate_self_lsas(config);
-            self.flood(config, &lsas, None, actions);
+            self.originate_and_flood(config, now_ms, actions);
         }
         topology_changed
     }
@@ -543,7 +566,6 @@ impl V2Engine {
         rt.state = res.state;
         rt.wait_timer_ms = None;
 
-        // RFC 2328 §9.4 Step 7: Re-evaluate AdjOK? for all neighbors >= TwoWay.
         let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
         let iface_opts = area_options(config, iface.area);
         let mut topology_changed = res.changed;
@@ -598,8 +620,10 @@ impl V2Engine {
         let adj_ok = should_form_adjacency(iface.network_type, rt.state, rt.dr, rt.bdr, src);
         let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
         let iface_opts = area_options(config, iface.area);
-        let summary_headers: Vec<LsaHeaderV2> = self.lsdb.values().map(|l| l.header).collect();
+        let stub = is_stub_area(config, iface.area);
+        let summary_headers = self.lsdb.headers_for_area(iface.area, stub);
         let lsdb_ref = &self.lsdb;
+        let area_id = iface.area;
 
         let Some(nbr) = self.neighbors.get_mut(&key) else {
             return false;
@@ -613,7 +637,7 @@ impl V2Engine {
             rxmt_ms,
             now_ms,
             &summary_headers,
-            |k| lsdb_ref.get(k).map(|l| l.header),
+            |k| lsdb_ref.get(area_id, k).map(|e| e.lsa.header),
         );
 
         if let Some(reply_dbd) = eff.send_dbd {
@@ -631,8 +655,7 @@ impl V2Engine {
             self.send_packet(iface, src, &pkt, actions);
         }
         if eff.full_changed {
-            let lsas = self.originate_self_lsas(config);
-            self.flood(config, &lsas, None, actions);
+            self.originate_and_flood(config, now_ms, actions);
         }
         eff.full_changed
     }
@@ -659,10 +682,9 @@ impl V2Engine {
                 link_state_id: e.link_state_id,
                 advertising_router: e.advertising_router,
             };
-            if let Some(lsa) = self.lsdb.get(&lsa_key) {
-                lsas.push(lsa.clone());
+            if let Some(entry) = self.lsdb.get(iface.area, &lsa_key) {
+                lsas.push(entry.lsa.clone());
             } else {
-                // RFC 2328 §10.7: Requested LSA not found -> BadLSReq event!
                 let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
                 let iface_opts = area_options(config, iface.area);
                 if let Some(nbr) = self.neighbors.get_mut(&key) {
@@ -706,37 +728,52 @@ impl V2Engine {
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
-        let mut acks = Vec::new();
-        let mut to_flood = Vec::new();
-        let mut changed = false;
+        let stub = is_stub_area(config, iface.area);
+        let outcome = process_received_lsas(
+            config.router_id,
+            iface.area,
+            stub,
+            &iface.name,
+            peer_rid,
+            lsas,
+            now_ms,
+            &mut self.lsdb,
+            &mut self.neighbors,
+        );
 
-        for lsa in lsas {
-            acks.push(lsa.header);
-            let key = lsa.header.key();
-            let is_newer = match self.lsdb.get(&key) {
-                None => true,
-                Some(existing) => lsa.header.cmp_freshness(&existing.header) == Ordering::Greater,
-            };
-            if is_newer {
-                self.lsdb.insert(key, lsa.clone());
-                to_flood.push(lsa);
-                changed = true;
-            }
-            if let Some(nbr) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
-                nbr.ls_request_list.remove(&key);
-            }
-        }
-
-        if !acks.is_empty() {
+        if !outcome.direct_acks.is_empty() {
             let ack_pkt = OspfV2Packet {
                 header: v2_header(config.router_id, iface.area),
-                body: OspfV2Body::LsAck(acks),
+                body: OspfV2Body::LsAck(outcome.direct_acks),
             };
             self.send_packet(iface, src, &ack_pkt, actions);
         }
 
-        if !to_flood.is_empty() {
-            self.flood(config, &to_flood, Some((&iface.name, peer_rid)), actions);
+        // Flood newly installed LSAs within their proper area/AS scope.
+        let mut by_scope: BTreeMap<Option<Ipv4Addr>, Vec<LsaV2>> = BTreeMap::new();
+        for (scope, lsa) in outcome.to_flood {
+            by_scope.entry(scope).or_default().push(lsa);
+        }
+        for (scope, batch) in by_scope {
+            flood_scoped(
+                config,
+                scope,
+                &batch,
+                Some((&iface.name, peer_rid)),
+                now_ms,
+                &mut self.ifaces,
+                &mut self.neighbors,
+                actions,
+            );
+        }
+
+        // RFC 2328 §13.4: Re-originate with higher seq or prematurely age self-originated conflicts.
+        if !outcome.self_conflicts.is_empty() {
+            for (scope, conflict_lsa) in outcome.self_conflicts {
+                let area = scope.unwrap_or(Ipv4Addr::UNSPECIFIED);
+                self.lsdb.install(area, conflict_lsa, now_ms);
+            }
+            self.originate_and_flood(config, now_ms, actions);
         }
 
         let nbr_key = (iface.name.clone(), peer_rid);
@@ -761,11 +798,10 @@ impl V2Engine {
         };
 
         if became_full {
-            let self_lsas = self.originate_self_lsas(config);
-            self.flood(config, &self_lsas, None, actions);
+            self.originate_and_flood(config, now_ms, actions);
             return true;
         }
-        changed
+        outcome.lsdb_changed
     }
 
     fn handle_lsack(
@@ -801,7 +837,6 @@ impl V2Engine {
             };
             let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
 
-            // DBD retransmission (ExStart or Exchange as Master)
             if let Some(due) = nbr.dbd_rxmt_at_ms
                 && now_ms >= due
                 && (nbr.state == NeighborState::ExStart
@@ -819,7 +854,6 @@ impl V2Engine {
                 ));
             }
 
-            // LSR retransmission (Loading)
             if let Some(due) = nbr.lsr_rxmt_at_ms
                 && now_ms >= due
                 && nbr.state == NeighborState::Loading
@@ -836,7 +870,6 @@ impl V2Engine {
                 ));
             }
 
-            // LSU retransmission
             let mut rxmt_lsas = Vec::new();
             for (lsa, due) in nbr.ls_rxmt_list.values_mut() {
                 if now_ms >= *due {
@@ -863,204 +896,50 @@ impl V2Engine {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn originate_self_lsas(&mut self, config: &EngineConfig) -> Vec<LsaV2> {
-        self.self_seq = LsaV2::next_seq(self.self_seq);
-        let seq = self.self_seq;
-        let mut links = Vec::new();
-        let mut generated = Vec::new();
-
-        for iface in &config.interfaces {
-            if !iface.up {
-                continue;
-            }
-            let Some(ipv4) = iface.ipv4 else {
-                continue;
-            };
-            let rt = self.ifaces.get(&iface.name);
-            let state = rt.map_or(InterfaceState::Down, |r| r.state);
-
-            // RFC 2328 §12.4.1.1: Loopback or passive -> host/stub link.
-            if iface.network_type == NetworkType::Loopback || state == InterfaceState::Loopback {
-                links.push(RouterLinkV2 {
-                    link_id: ipv4.addr(),
-                    link_data: Ipv4Addr::BROADCAST,
-                    link_type: RouterLinkType::Stub,
-                    metric: 0,
-                });
-                continue;
-            }
-
-            match iface.network_type {
-                NetworkType::Broadcast | NetworkType::Nbma => {
-                    let dr_ip = rt.map_or(Ipv4Addr::UNSPECIFIED, |r| r.dr);
-                    let full_nbrs: Vec<Ipv4Addr> = self
-                        .neighbors
-                        .iter()
-                        .filter(|((n, _), nbr)| {
-                            n == &iface.name && nbr.state == NeighborState::Full
-                        })
-                        .map(|((_, rid), _)| *rid)
-                        .collect();
-                    let dr_is_full = state == InterfaceState::Dr
-                        || self.neighbors.iter().any(|((n, _), nbr)| {
-                            n == &iface.name
-                                && nbr.src_ip == dr_ip
-                                && nbr.state == NeighborState::Full
-                        });
-                    if !dr_ip.is_unspecified() && dr_is_full && !full_nbrs.is_empty() {
-                        // Transit link to DR
-                        links.push(RouterLinkV2 {
-                            link_id: dr_ip,
-                            link_data: ipv4.addr(),
-                            link_type: RouterLinkType::Transit,
-                            metric: iface.cost,
-                        });
-                        // RFC 2328 §12.4.2: DR originates Network-LSA (Type 2)
-                        if state == InterfaceState::Dr {
-                            let mut attached = vec![config.router_id];
-                            attached.extend(full_nbrs);
-                            let net_lsa = LsaV2::new(
-                                0,
-                                area_options(config, iface.area),
-                                ipv4.addr(),
-                                config.router_id,
-                                seq,
-                                LsaBodyV2::Network(NetworkLsaV2 {
-                                    network_mask: ipv4.netmask(),
-                                    attached_routers: attached,
-                                }),
-                            );
-                            self.lsdb.insert(net_lsa.header.key(), net_lsa.clone());
-                            generated.push(net_lsa);
-                        }
-                    } else {
-                        links.push(RouterLinkV2 {
-                            link_id: ipv4.network(),
-                            link_data: ipv4.netmask(),
-                            link_type: RouterLinkType::Stub,
-                            metric: if iface.passive { 0 } else { iface.cost },
-                        });
-                    }
-                }
-                NetworkType::PointToMultipoint => {
-                    links.push(RouterLinkV2 {
-                        link_id: ipv4.addr(),
-                        link_data: Ipv4Addr::BROADCAST,
-                        link_type: RouterLinkType::Stub,
-                        metric: 0,
-                    });
-                    for ((name, rid), nbr) in &self.neighbors {
-                        if name == &iface.name && nbr.state == NeighborState::Full {
-                            links.push(RouterLinkV2 {
-                                link_id: *rid,
-                                link_data: ipv4.addr(),
-                                link_type: RouterLinkType::PointToPoint,
-                                metric: iface.cost,
-                            });
-                        }
-                    }
-                }
-                NetworkType::PointToPoint | NetworkType::Loopback => {
-                    for ((name, rid), nbr) in &self.neighbors {
-                        if name == &iface.name && nbr.state == NeighborState::Full {
-                            links.push(RouterLinkV2 {
-                                link_id: *rid,
-                                link_data: ipv4.addr(),
-                                link_type: RouterLinkType::PointToPoint,
-                                metric: iface.cost,
-                            });
-                        }
-                    }
-                    links.push(RouterLinkV2 {
-                        link_id: ipv4.network(),
-                        link_data: ipv4.netmask(),
-                        link_type: RouterLinkType::Stub,
-                        metric: if iface.passive { 0 } else { iface.cost },
-                    });
-                }
-            }
-        }
-
-        let router_lsa = LsaV2::new(
-            0,
-            area_options(config, config.area),
-            config.router_id,
-            config.router_id,
-            seq,
-            LsaBodyV2::Router(RouterLsaV2 {
-                flags: if config.redistribute_connected {
-                    0x02
-                } else {
-                    0
-                },
-                links,
-            }),
-        );
-        self.lsdb
-            .insert(router_lsa.header.key(), router_lsa.clone());
-        generated.push(router_lsa);
-
-        if config.redistribute_connected {
-            for net in &config.connected_v4 {
-                let ext = LsaV2::new(
-                    0,
-                    OPT_E,
-                    net.network(),
-                    config.router_id,
-                    seq,
-                    LsaBodyV2::AsExternal(AsExternalLsaV2 {
-                        network_mask: net.netmask(),
-                        external_type2: config.external_metric_type != 1,
-                        metric: config.external_metric,
-                        forwarding_address: Ipv4Addr::UNSPECIFIED,
-                        external_route_tag: 0,
-                    }),
-                );
-                self.lsdb.insert(ext.header.key(), ext.clone());
-                generated.push(ext);
-            }
-        }
-        generated
-    }
-
-    fn flood(
+    pub(crate) fn originate_and_flood(
         &mut self,
         config: &EngineConfig,
-        lsas: &[LsaV2],
-        exclude: Option<(&str, Ipv4Addr)>,
+        now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) {
-        if lsas.is_empty() {
-            return;
-        }
-        let targets: Vec<(String, Ipv4Addr, Ipv4Addr)> = self
-            .neighbors
-            .iter()
-            .filter(|((iface_name, rid), nbr)| {
-                nbr.state >= NeighborState::Exchange
-                    && !exclude.is_some_and(|(ex_if, ex_rid)| ex_if == iface_name && ex_rid == *rid)
-            })
-            .map(|((iface_name, rid), nbr)| (iface_name.clone(), *rid, nbr.src_ip))
-            .collect();
+        let generated = originate_base_lsas(
+            config,
+            &self.ifaces,
+            &self.neighbors,
+            &[],
+            now_ms,
+            &mut self.lsdb,
+        );
+        self.flood_pairs(config, generated, now_ms, actions);
+    }
 
-        for (iface_name, _rid, dst_ip) in targets {
-            let Some(iface) = config.interfaces.iter().find(|i| i.name == iface_name) else {
-                continue;
+    fn flood_pairs(
+        &mut self,
+        config: &EngineConfig,
+        pairs: Vec<(Option<Ipv4Addr>, LsaV2)>,
+        now_ms: u64,
+        actions: &mut Vec<OspfAction>,
+    ) {
+        let mut by_scope: BTreeMap<Option<Ipv4Addr>, Vec<LsaV2>> = BTreeMap::new();
+        for (scope, lsa) in pairs {
+            let key_scope = if lsa.header.ls_type == LS_TYPE_AS_EXTERNAL {
+                None
+            } else {
+                scope
             };
-            let rt_state = self
-                .ifaces
-                .get(&iface_name)
-                .map_or(InterfaceState::Down, |r| r.state);
-            let dst = match iface.network_type {
-                NetworkType::Broadcast if rt_state == InterfaceState::DrOther => ALL_DR_ROUTERS_V4,
-                _ => dst_ip,
-            };
-            let pkt = OspfV2Packet {
-                header: v2_header(config.router_id, iface.area),
-                body: OspfV2Body::Lsu(lsas.to_vec()),
-            };
-            self.send_packet(iface, dst, &pkt, actions);
+            by_scope.entry(key_scope).or_default().push(lsa);
+        }
+        for (scope, batch) in by_scope {
+            flood_scoped(
+                config,
+                scope,
+                &batch,
+                None,
+                now_ms,
+                &mut self.ifaces,
+                &mut self.neighbors,
+                actions,
+            );
         }
     }
 
@@ -1083,12 +962,11 @@ impl V2Engine {
 }
 
 fn area_options(config: &EngineConfig, area_id: Ipv4Addr) -> u8 {
-    let is_stub = config
-        .areas
-        .iter()
-        .find(|a| a.id == area_id)
-        .is_some_and(|a| matches!(a.area_type, AreaType::Stub { .. }));
-    if is_stub { 0 } else { OPT_E }
+    if is_stub_area(config, area_id) {
+        0
+    } else {
+        OPT_E
+    }
 }
 
 const fn v2_header(router_id: Ipv4Addr, area: Ipv4Addr) -> OspfV2Header {

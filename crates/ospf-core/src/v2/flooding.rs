@@ -1,0 +1,236 @@
+//! RFC 2328 §13 Reliable flooding, retransmission list management, and `LSAck` handling.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use ospf_wire::v2::{LsaHeaderV2, LsaV2, OspfV2Body, OspfV2Header, OspfV2Packet};
+use ospf_wire::{ALL_DR_ROUTERS_V4, LS_TYPE_AS_EXTERNAL, MAX_AGE, encode_authenticated};
+
+use crate::events::OspfAction;
+use crate::types::{AreaType, EngineConfig, InterfaceState, NeighborState, NetworkType};
+use crate::v2::interface::InterfaceRuntime;
+use crate::v2::lsdb::LsdbV2;
+use crate::v2::neighbor::NeighborV2;
+
+/// Outcome of processing an incoming LSU packet (RFC 2328 §13).
+#[derive(Debug, Default)]
+pub struct LsuOutcome {
+    /// LSAs newly installed into LSDB that must be flooded onward.
+    pub to_flood: Vec<(Option<Ipv4Addr>, LsaV2)>,
+    /// LSA headers to acknowledge immediately (direct `LSAck`).
+    pub direct_acks: Vec<LsaHeaderV2>,
+    /// Self-originated LSAs received with a newer sequence number that need re-origination/flush.
+    pub self_conflicts: Vec<(Option<Ipv4Addr>, LsaV2)>,
+    /// True if LSDB content changed (triggers SPF).
+    pub lsdb_changed: bool,
+}
+
+/// Process a batch of received LSAs from `(iface, peer_rid)` according to RFC 2328 §13.
+#[allow(clippy::too_many_arguments)]
+pub fn process_received_lsas(
+    self_router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    is_stub: bool,
+    iface_name: &str,
+    peer_rid: Ipv4Addr,
+    lsas: Vec<LsaV2>,
+    now_ms: u64,
+    lsdb: &mut LsdbV2,
+    neighbors: &mut BTreeMap<(String, Ipv4Addr), NeighborV2>,
+) -> LsuOutcome {
+    let mut out = LsuOutcome::default();
+    let nbr_key = (iface_name.to_string(), peer_rid);
+
+    for lsa in lsas {
+        // RFC 2328 §13 step 3: Ignore Type-5 LSAs received in a stub area.
+        if lsa.header.ls_type == LS_TYPE_AS_EXTERNAL && is_stub {
+            continue;
+        }
+        let key = lsa.header.key();
+        let scope_area = if key.ls_type == LS_TYPE_AS_EXTERNAL {
+            None
+        } else {
+            Some(area_id)
+        };
+
+        let existing = lsdb.get(area_id, &key).map(|e| e.lsa.header);
+
+        // RFC 2328 §13 step 4: MaxAge LSA not in LSDB and no neighbor in Exchange/Loading -> direct ack & discard.
+        if lsa.header.is_max_age() && existing.is_none() {
+            let any_exch = neighbors
+                .values()
+                .any(|n| matches!(n.state, NeighborState::Exchange | NeighborState::Loading));
+            if !any_exch {
+                out.direct_acks.push(lsa.header);
+                continue;
+            }
+        }
+
+        let freshness = existing.map_or(Ordering::Greater, |ex| lsa.header.cmp_freshness(&ex));
+
+        match freshness {
+            Ordering::Greater => {
+                // RFC 2328 §13 step 5: Check MinLSArrival (1s) for non-self LSAs.
+                if existing.is_some()
+                    && lsa.header.advertising_router != self_router_id
+                    && lsdb.within_min_ls_arrival(area_id, &key, now_ms)
+                {
+                    continue;
+                }
+
+                // RFC 2328 §13.4: Received newer instance of a self-originated LSA.
+                if lsa.header.advertising_router == self_router_id {
+                    out.direct_acks.push(lsa.header);
+                    out.self_conflicts.push((scope_area, lsa));
+                    continue;
+                }
+
+                lsdb.install(area_id, lsa.clone(), now_ms);
+                out.direct_acks.push(lsa.header);
+                out.to_flood.push((scope_area, lsa));
+                out.lsdb_changed = true;
+
+                // Remove from all neighbors' request lists if satisfied, and from rxmt lists.
+                for nbr in neighbors.values_mut() {
+                    nbr.ls_rxmt_list.remove(&key);
+                }
+                if let Some(nbr) = neighbors.get_mut(&nbr_key) {
+                    nbr.ls_request_list.remove(&key);
+                }
+            }
+            Ordering::Equal => {
+                // RFC 2328 §13 step 7: Implied acknowledgment if on sender's rxmt list.
+                let implied_ack = neighbors.get_mut(&nbr_key).is_some_and(|nbr| {
+                    nbr.ls_request_list.remove(&key);
+                    nbr.ls_rxmt_list.remove(&key).is_some()
+                });
+                if !implied_ack {
+                    out.direct_acks.push(lsa.header);
+                }
+            }
+            Ordering::Less => {
+                // Older than our LSDB copy: still remove from request list if present.
+                if let Some(nbr) = neighbors.get_mut(&nbr_key) {
+                    nbr.ls_request_list.remove(&key);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Flood LSAs respecting area/AS scope, stub-area filtering, `InfTransDelay`, and
+/// per-neighbor `ls_rxmt_list` tracking (RFC 2328 §13.3).
+#[allow(clippy::too_many_arguments)]
+pub fn flood_scoped(
+    config: &EngineConfig,
+    scope_area: Option<Ipv4Addr>,
+    lsas: &[LsaV2],
+    exclude: Option<(&str, Ipv4Addr)>,
+    now_ms: u64,
+    ifaces: &mut BTreeMap<String, InterfaceRuntime>,
+    neighbors: &mut BTreeMap<(String, Ipv4Addr), NeighborV2>,
+    actions: &mut Vec<OspfAction>,
+) {
+    if lsas.is_empty() {
+        return;
+    }
+
+    // Group eligible neighbors by outgoing interface.
+    let mut per_iface: BTreeMap<String, Vec<Ipv4Addr>> = BTreeMap::new();
+    for ((iface_name, rid), nbr) in neighbors.iter() {
+        if nbr.state < NeighborState::Exchange {
+            continue;
+        }
+        if exclude.is_some_and(|(ex_if, ex_rid)| ex_if == iface_name && ex_rid == *rid) {
+            continue;
+        }
+        let Some(iface) = config.interfaces.iter().find(|i| &i.name == iface_name) else {
+            continue;
+        };
+        // Scope check: area-scoped LSAs only flood inside their area; AS-External skips stub areas.
+        match scope_area {
+            Some(aid) if iface.area != aid => continue,
+            None if is_stub_area(config, iface.area) => continue,
+            _ => {}
+        }
+        per_iface.entry(iface_name.clone()).or_default().push(*rid);
+    }
+
+    for (iface_name, rids) in per_iface {
+        let Some(iface) = config.interfaces.iter().find(|i| i.name == iface_name) else {
+            continue;
+        };
+        let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
+        // RFC 2328 §13.3: Increment LSA age by InfTransDelay (capped at MaxAge) before sending.
+        let aged_lsas: Vec<LsaV2> = lsas
+            .iter()
+            .map(|l| {
+                let mut cloned = l.clone();
+                cloned.header.ls_age = cloned
+                    .header
+                    .ls_age
+                    .saturating_add(iface.transmit_delay)
+                    .min(MAX_AGE);
+                cloned
+            })
+            .collect();
+
+        // Add each LSA to every targeted neighbor's retransmission list.
+        let mut dsts = Vec::new();
+        for rid in rids {
+            if let Some(nbr) = neighbors.get_mut(&(iface_name.clone(), rid)) {
+                for lsa in &aged_lsas {
+                    nbr.ls_rxmt_list.insert(
+                        lsa.header.key(),
+                        (lsa.clone(), now_ms.saturating_add(rxmt_ms)),
+                    );
+                }
+                dsts.push(nbr.src_ip);
+            }
+        }
+
+        let rt = ifaces.entry(iface_name.clone()).or_default();
+        let rt_state = rt.state;
+        let pkt = OspfV2Packet {
+            header: OspfV2Header {
+                router_id: config.router_id,
+                area_id: iface.area,
+                au_type: 0,
+                authentication: [0; 8],
+            },
+            body: OspfV2Body::Lsu(aged_lsas),
+        };
+        let wire_auth = iface.auth.to_wire();
+
+        if iface.network_type == NetworkType::Broadcast && rt_state == InterfaceState::DrOther {
+            let seq = rt.next_crypto_seq();
+            actions.push(OspfAction::SendV2 {
+                iface: iface_name,
+                dst: ALL_DR_ROUTERS_V4,
+                bytes: encode_authenticated(&pkt, &wire_auth, seq),
+            });
+        } else {
+            for dst in dsts {
+                let seq = rt.next_crypto_seq();
+                actions.push(OspfAction::SendV2 {
+                    iface: iface_name.clone(),
+                    dst,
+                    bytes: encode_authenticated(&pkt, &wire_auth, seq),
+                });
+            }
+        }
+    }
+}
+
+/// True if `area_id` is configured as a stub area.
+#[must_use]
+pub fn is_stub_area(config: &EngineConfig, area_id: Ipv4Addr) -> bool {
+    config
+        .areas
+        .iter()
+        .find(|a| a.id == area_id)
+        .is_some_and(|a| matches!(a.area_type, AreaType::Stub { .. }))
+}

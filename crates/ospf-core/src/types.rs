@@ -251,7 +251,7 @@ impl Default for InterfaceConfig {
 }
 
 const fn default_retransmit_interval() -> u16 {
-    5
+    2
 }
 const fn default_transmit_delay() -> u16 {
     1
