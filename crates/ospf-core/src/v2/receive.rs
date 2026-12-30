@@ -127,8 +127,7 @@ impl V2Engine {
                 self.handle_dbd(config, iface, peer_rid, src, &dbd, now_ms, actions)
             }
             OspfV2Body::Lsr(entries) => {
-                self.handle_lsr(config, iface, peer_rid, src, &entries, now_ms, actions);
-                false
+                self.handle_lsr(config, iface, peer_rid, src, &entries, now_ms, actions)
             }
             OspfV2Body::Lsu(lsas) => {
                 self.handle_lsu(config, iface, peer_rid, src, lsas, now_ms, actions)

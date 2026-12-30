@@ -75,7 +75,7 @@ impl V2Engine {
         entries: &[LsrEntry],
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
-    ) {
+    ) -> bool {
         let key = (iface.name.clone(), peer_rid);
         let mut lsas = Vec::new();
         for e in entries {
@@ -105,6 +105,7 @@ impl V2Engine {
                         now_ms,
                         &[],
                     );
+                    let changed = eff.full_changed;
                     if let Some(dbd) = eff.send_dbd {
                         let pkt = OspfV2Packet {
                             header: v2_header(config.router_id, iface.area),
@@ -112,8 +113,12 @@ impl V2Engine {
                         };
                         self.send_packet(iface, src, &pkt, actions);
                     }
+                    if changed {
+                        self.originate_and_flood(config, now_ms, actions);
+                    }
+                    return changed;
                 }
-                return;
+                return false;
             }
         }
         if !lsas.is_empty() {
@@ -123,6 +128,7 @@ impl V2Engine {
             };
             self.send_packet(iface, src, &lsu, actions);
         }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]

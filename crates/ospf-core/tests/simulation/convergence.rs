@@ -327,3 +327,47 @@ fn family_specific_area() -> Result {
     assert!(learned(&bus), "{:?}", bus.routers["b"].routes());
     Ok(())
 }
+
+#[test]
+fn v2_lost_adjacency_after_request() -> Result {
+    use ospf_wire::v2::{LsrEntry, OspfV2Body, OspfV2Header, OspfV2Packet};
+    let mut bus = pair(cfg(1)?, cfg(2)?);
+    let e = bus.routers.get_mut("a").ok_or("a")?;
+    let now_ms = bus.now_ms;
+    let msg = OspfV2Packet {
+        header: OspfV2Header {
+            router_id: Ipv4Addr::from(2),
+            area_id: Ipv4Addr::UNSPECIFIED,
+            au_type: 0,
+            authentication: [0; 8],
+        },
+        body: OspfV2Body::Lsr(vec![LsrEntry {
+            ls_type: 5,
+            link_state_id: "192.168.1.0".parse()?,
+            advertising_router: Ipv4Addr::from(1),
+        }]),
+    };
+    let event = OspfEvent::PacketV2 {
+        iface: "eth0".into(),
+        src: "10.0.0.2".parse()?,
+        dst: "10.0.0.1".parse()?,
+        ttl: Some(1),
+        bytes: msg.encode(),
+        now_ms,
+    };
+    e.handle_event(event);
+    assert!(
+        e.snapshot(now_ms)
+            .neighbors
+            .iter()
+            .any(|n| n.family == "ipv4" && n.state == NeighborState::ExStart)
+    );
+    for t in 1..=50 {
+        e.handle_event(OspfEvent::Tick {
+            now_ms: now_ms + t * 100,
+        });
+    }
+    let r = e.routes();
+    assert!(r.iter().all(|r| !matches!(r.prefix, IpNet::V4(_))), "{r:?}");
+    Ok(())
+}
