@@ -9,6 +9,7 @@ pub(super) struct Sockets {
     pub(super) v4: BTreeMap<String, Arc<RawOspfV4Socket>>,
     pub(super) v6: BTreeMap<String, Arc<RawOspfV6Socket>>,
     pub(super) rx: mpsc::Receiver<InboundPacket>,
+    pub(super) budget: super::rate::Budget,
     readers: JoinSet<()>,
     pub(super) auth: BTreeMap<String, super::trailer::Association>,
 }
@@ -117,6 +118,7 @@ impl Sockets {
             v6: v6_socks,
             rx,
             readers,
+            budget: super::rate::Budget::default(),
             auth: BTreeMap::new(),
         })
     }

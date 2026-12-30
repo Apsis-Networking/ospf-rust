@@ -22,9 +22,9 @@ impl V3Engine {
         let mut changed = false;
 
         for lsa in lsas {
-            acks.push(lsa.header);
             let key = lsa.header.key();
             if key.ls_type == 11 {
+                acks.push(lsa.header);
                 if config.restart_helper_secs != 0
                     && key.advertising_router == peer_rid
                     && let super::LsaBodyV3::Unknown(data) = &lsa.body
@@ -43,6 +43,14 @@ impl V3Engine {
             let Some(scope) = super::lsdb::scope(config, iface, key) else {
                 continue;
             };
+            if !crate::limits::admit(
+                self.lsdb.len(),
+                self.lsdb.contains_key(&(scope, key)),
+                crate::limits::LSAS,
+            ) {
+                continue;
+            }
+            acks.push(lsa.header);
             let is_newer = match self.lsdb.get(&(scope, key)) {
                 None => true,
                 Some(existing) => lsa.header.cmp_freshness(&existing.header) == Ordering::Greater,

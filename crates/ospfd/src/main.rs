@@ -25,6 +25,7 @@ use sockets::{Sockets, apply_actions};
 mod access;
 mod control;
 mod privilege;
+mod rate;
 mod sandbox;
 use access::prepare_socket_listener;
 #[cfg(test)]
@@ -152,6 +153,8 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
             Some(pkt) = sockets.rx.recv() => {
+                let (InboundPacket::V2{iface,..}|InboundPacket::V3{iface,..})=&pkt;
+                if !sockets.budget.accept(iface,now_ms()){continue;}
                 let event = match pkt {
                     InboundPacket::V2 { iface, src, dst, ttl, bytes } => OspfEvent::PacketV2 {
                         iface, src, dst, ttl: Some(ttl), bytes, now_ms: now_ms(),

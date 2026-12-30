@@ -26,6 +26,13 @@ impl V3Engine {
         };
         let dead_at = now_ms.saturating_add(u64::from(iface.dead_interval) * 1000);
         let key = (iface.name.clone(), peer_rid);
+        if !crate::limits::admit(
+            self.neighbors.len(),
+            self.neighbors.contains_key(&key),
+            crate::limits::NEIGHBORS,
+        ) {
+            return false;
+        }
         let two_way = hello.neighbors.contains(&config.router_id);
         let candidate = crate::v2::interface::ElectionCandidate {
             router_id: peer_rid,
@@ -93,20 +100,7 @@ impl V3Engine {
             entry.state = NeighborState::ExStart;
             entry.is_master = config.router_id > peer_rid;
             let dd_seq = entry.dd_seq;
-            let dbd = OspfV3Packet {
-                header: v3_header(config.router_id, iface),
-                body: OspfV3Body::Dbd(DbdV3 {
-                    options: super::options(config, iface.area),
-                    interface_mtu: iface.mtu,
-                    flags: DbdFlags {
-                        init: true,
-                        more: true,
-                        master: true,
-                    },
-                    dd_seq_number: dd_seq,
-                    lsa_headers: Vec::new(),
-                }),
-            };
+            let dbd = initial_dbd(config, iface, dd_seq);
             actions.push(OspfAction::SendV3 {
                 iface: iface.name.clone(),
                 src: local_ll,
@@ -115,5 +109,22 @@ impl V3Engine {
             });
         }
         false
+    }
+}
+
+fn initial_dbd(config: &EngineConfig, iface: &InterfaceConfig, dd_seq: u32) -> OspfV3Packet {
+    OspfV3Packet {
+        header: v3_header(config.router_id, iface),
+        body: OspfV3Body::Dbd(DbdV3 {
+            options: super::options(config, iface.area),
+            interface_mtu: iface.mtu,
+            flags: DbdFlags {
+                init: true,
+                more: true,
+                master: true,
+            },
+            dd_seq_number: dd_seq,
+            lsa_headers: Vec::new(),
+        }),
     }
 }

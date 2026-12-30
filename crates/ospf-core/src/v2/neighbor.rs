@@ -550,7 +550,7 @@ impl NeighborV2 {
                 None => true,
                 Some(existing) => hdr.cmp_freshness(&existing) == Ordering::Greater,
             };
-            if need {
+            if need && self.ls_request_list.len() < crate::limits::LSAS {
                 self.ls_request_list.insert(key, *hdr);
             }
         }

@@ -15,6 +15,7 @@ enum BackoffState {
 pub struct SpfDelay {
     cfg: SpfDelayConfig,
     state: BackoffState,
+    earliest_run: u64,
     spf_due_ms: Option<u64>,
     holddown_until_ms: Option<u64>,
     time_to_learn_until_ms: Option<u64>,
@@ -27,6 +28,7 @@ impl SpfDelay {
         Self {
             cfg,
             state: BackoffState::Quiet,
+            earliest_run: 0,
             spf_due_ms: None,
             holddown_until_ms: None,
             time_to_learn_until_ms: None,
@@ -59,7 +61,7 @@ impl SpfDelay {
 
     fn schedule(&mut self, due_ms: u64) {
         if self.spf_due_ms.is_none() {
-            self.spf_due_ms = Some(due_ms);
+            self.spf_due_ms = Some(due_ms.max(self.earliest_run));
         }
     }
 
@@ -83,6 +85,7 @@ impl SpfDelay {
         if let Some(due) = self.spf_due_ms
             && now_ms >= due
         {
+            self.earliest_run = now_ms.saturating_add(50);
             self.spf_due_ms = None;
             return true;
         }
@@ -93,6 +96,23 @@ impl SpfDelay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_delay_coalesces_churn() {
+        let mut d = SpfDelay::new(SpfDelayConfig {
+            init_delay_ms: 0,
+            short_delay_ms: 0,
+            long_delay_ms: 0,
+            ..Default::default()
+        });
+        d.trigger(0);
+        assert!(d.poll(0));
+        for n in 1..50 {
+            d.trigger(n);
+            assert!(!d.poll(n));
+        }
+        assert!(d.poll(50));
+    }
 
     #[test]
     fn spf_delay_transitions_quiet_short_long_quiet() {

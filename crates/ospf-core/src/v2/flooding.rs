@@ -56,6 +56,12 @@ pub fn process_received_lsas(
         };
 
         let existing = lsdb.get(area_id, &key).map(|e| e.lsa.header);
+        if existing.is_none()
+            && lsdb.as_external.len() + lsdb.areas.values().map(BTreeMap::len).sum::<usize>()
+                >= crate::limits::LSAS
+        {
+            continue;
+        }
 
         // RFC 2328 §13 step 4: MaxAge LSA not in LSDB and no neighbor in Exchange/Loading -> direct ack & discard.
         if lsa.header.is_max_age() && existing.is_none() {

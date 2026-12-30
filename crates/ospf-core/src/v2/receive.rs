@@ -98,6 +98,14 @@ impl V2Engine {
         actions: &mut Vec<OspfAction>,
     ) -> bool {
         let nbr_key = (iface.name.clone(), peer_rid);
+        if !matches!(pkt.body, OspfV2Body::Hello(_))
+            && !self
+                .neighbors
+                .get(&nbr_key)
+                .is_some_and(|n| n.src_ip == src && n.state >= crate::NeighborState::ExStart)
+        {
+            return false;
+        }
         if let Some(seq) = crypto_seq
             && let Some(nbr) = self.neighbors.get(&nbr_key)
             && let Some(last) = nbr.last_crypto_seq

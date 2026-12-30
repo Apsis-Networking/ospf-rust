@@ -100,6 +100,13 @@ impl V2Engine {
         }
 
         let key = (iface.name.clone(), peer_rid);
+        if !crate::limits::admit(
+            self.neighbors.len(),
+            self.neighbors.contains_key(&key),
+            crate::limits::NEIGHBORS,
+        ) {
+            return false;
+        }
         let dead_at = now_ms.saturating_add(u64::from(iface.dead_interval) * 1000);
         let two_way = hello.neighbors.contains(&config.router_id);
         let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;

@@ -127,3 +127,12 @@ The daemon installs a Linux seccomp allowlist before serving clients. Setup
 fails if the kernel cannot install it. The policy permits network operations,
 control I/O, configuration reads and sequence-file updates. It excludes
 program execution, process creation and namespace changes.
+
+### Resource limits
+
+Each interface admits a burst of 256 packets and refills at 1,000 packets
+per second across both families. Each protocol engine admits up to 1,024
+neighbors and stops accepting new remote LSA keys at 16,384 database
+entries. Existing keys may still refresh or flush. The SPF scheduler
+coalesces events and spaces runs at least 50 ms apart. Plan capacity below
+these limits because dropped packets and advertisements can delay convergence.

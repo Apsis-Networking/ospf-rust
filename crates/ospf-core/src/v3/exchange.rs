@@ -29,7 +29,7 @@ impl V3Engine {
                 None => true,
                 Some(existing) => hdr.cmp_freshness(&existing.header) == Ordering::Greater,
             };
-            if need {
+            if need && nbr.requested.len() < crate::limits::LSAS {
                 nbr.requested.insert(lsa_key);
             }
         }
