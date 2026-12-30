@@ -79,18 +79,22 @@ pub fn originate_summary_lsas(
         // Originate Type-3 Summary-LSAs unless totally stubby (`no_summary`).
         if !no_summary {
             let aggregates = apply_area_ranges(config, summary_routes, target_area);
-            for (net, mask, metric) in aggregates {
+            let mut ids = super::PrefixIds::default();
+            for (net, metric) in aggregates.into_iter().rev() {
+                let Some(id) = ids.allocate(net) else {
+                    continue;
+                };
                 if metric >= LS_INFINITY {
                     continue;
                 }
                 let key = LsaKeyV2 {
                     ls_type: LS_TYPE_SUMMARY_NET,
-                    link_state_id: net,
+                    link_state_id: id,
                     advertising_router: config.router_id,
                 };
                 desired_keys.insert((target_area, key));
                 if let Some(lsa) =
-                    upsert_summary(lsdb, target_area, key, opts, mask, metric, now_ms)
+                    upsert_summary(lsdb, target_area, key, opts, net.netmask(), metric, now_ms)
                 {
                     out.push((Some(target_area), lsa));
                 }
@@ -206,7 +210,7 @@ fn apply_area_ranges(
     config: &EngineConfig,
     summary_routes: &[SummaryCandidate],
     target_area: Ipv4Addr,
-) -> Vec<(Ipv4Addr, Ipv4Addr, u32)> {
+) -> Vec<(ipnet::Ipv4Net, u32)> {
     let mut summaries = crate::ranges::Summaries::default();
     for cand in summary_routes {
         if cand.source_area != target_area
@@ -219,7 +223,7 @@ fn apply_area_ranges(
         .finish()
         .into_iter()
         .filter_map(|(net, cost)| match net {
-            ipnet::IpNet::V4(n) => Some((n.network(), n.netmask(), cost)),
+            ipnet::IpNet::V4(n) => Some((n, cost)),
             ipnet::IpNet::V6(_) => None,
         })
         .collect()

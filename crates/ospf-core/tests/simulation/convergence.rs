@@ -622,3 +622,27 @@ fn same_base_prefixes() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v2_summary_mask_collision() -> Result {
+    use ospf_core::v2::{
+        lsdb::LsdbV2,
+        originate::{SummaryCandidate, originate_summary_lsas},
+    };
+    let mut a = cfg(1)?;
+    let source = Ipv4Addr::from(1);
+    a.interfaces[1].area = source;
+    let mut db = LsdbV2::default();
+    let mut nets = Vec::new();
+    for mask in ["255.255.0.0", "255.255.255.0"] {
+        nets.push(SummaryCandidate {
+            source_area: source,
+            network: "172.16.0.0".parse()?,
+            mask: mask.parse()?,
+            metric: 20,
+        });
+    }
+    originate_summary_lsas(&a, &nets, &[], false, 0, &mut db);
+    assert_eq!(db.headers_for_area(Ipv4Addr::UNSPECIFIED, false).len(), 2);
+    Ok(())
+}
