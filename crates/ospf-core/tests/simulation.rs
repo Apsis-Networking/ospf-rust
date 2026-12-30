@@ -116,6 +116,7 @@ impl VirtualBus {
                                     iface: peer_if.clone(),
                                     src,
                                     dst,
+                                    ttl: Some(1),
                                     bytes,
                                     now_ms: self.now_ms,
                                 },
@@ -141,7 +142,7 @@ impl VirtualBus {
                             ));
                         }
                     }
-                    OspfAction::Fib(_) => {}
+                    OspfAction::Fib(_) | OspfAction::SetAllDRoutersV2 { .. } => {}
                 }
             }
         }

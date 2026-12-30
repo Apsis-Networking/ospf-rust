@@ -16,7 +16,8 @@ use ospf_wire::v2::{
     HelloV2, LsaHeaderV2, LsaKeyV2, LsaV2, LsrEntry, OspfV2Body, OspfV2Header, OspfV2Packet,
 };
 use ospf_wire::{
-    ALL_SPF_ROUTERS_V4, LS_TYPE_AS_EXTERNAL, OPT_E, decode_authenticated, encode_authenticated,
+    ALL_DR_ROUTERS_V4, ALL_SPF_ROUTERS_V4, LS_TYPE_AS_EXTERNAL, OPT_E, decode_authenticated,
+    encode_authenticated,
 };
 
 use crate::events::OspfAction;
@@ -239,8 +240,14 @@ impl V2Engine {
             .on_interface_up(iface, now_ms);
     }
 
-    pub(crate) fn on_link_down(&mut self, iface_name: &str) {
+    pub(crate) fn on_link_down(&mut self, iface_name: &str, actions: &mut Vec<OspfAction>) {
         if let Some(rt) = self.ifaces.get_mut(iface_name) {
+            if rt.is_dr_or_bdr() {
+                actions.push(OspfAction::SetAllDRoutersV2 {
+                    iface: iface_name.to_string(),
+                    join: false,
+                });
+            }
             rt.on_interface_down();
         }
         self.neighbors.retain(|(i, _), _| i != iface_name);
@@ -279,11 +286,12 @@ impl V2Engine {
         &mut self,
         config: &EngineConfig,
         iface: &InterfaceConfig,
-        src: Ipv4Addr,
+        meta: (Ipv4Addr, Ipv4Addr, Option<u8>),
         bytes: &[u8],
         now_ms: u64,
         actions: &mut Vec<OspfAction>,
     ) -> bool {
+        let (src, dst, ttl) = meta;
         if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
             return false;
         }
@@ -301,6 +309,29 @@ impl V2Engine {
             return self.dispatch_packet(
                 config, &vl_iface, peer_rid, src, pkt, crypto_seq, now_ms, actions,
             );
+        }
+
+        // RFC 2328 §8.2: Non-virtual-link packets must have TTL == 1 (when provided),
+        // on-link source on multi-access/P2MP subnets, and AllDRouters only when DR/Backup.
+        if ttl.is_some_and(|t| t != 1) {
+            return false;
+        }
+        if matches!(
+            iface.network_type,
+            NetworkType::Broadcast | NetworkType::Nbma | NetworkType::PointToMultipoint
+        ) && let Some(v4) = iface.ipv4
+            && v4.prefix_len() < 32
+            && !v4.contains(&src)
+        {
+            return false;
+        }
+        if dst == ALL_DR_ROUTERS_V4
+            && !self
+                .ifaces
+                .get(&iface.name)
+                .is_some_and(InterfaceRuntime::is_dr_or_bdr)
+        {
+            return false;
         }
 
         let wire_auth = iface.auth.to_wire();
@@ -666,10 +697,18 @@ impl V2Engine {
             .collect();
 
         let res = elect_dr_bdr(self_cand, &nbr_cands, prior_designated, prior_backup);
+        let was_dr_or_bdr = rt.is_dr_or_bdr();
         rt.dr = res.dr;
         rt.bdr = res.bdr;
         rt.state = res.state;
         rt.wait_timer_ms = None;
+        let now_dr_or_bdr = rt.is_dr_or_bdr();
+        if was_dr_or_bdr != now_dr_or_bdr {
+            actions.push(OspfAction::SetAllDRoutersV2 {
+                iface: iface.name.clone(),
+                join: now_dr_or_bdr,
+            });
+        }
 
         let rxmt_ms = u64::from(iface.retransmit_interval).max(1) * 1000;
         let iface_opts = area_options(config, iface.area);

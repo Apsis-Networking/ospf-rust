@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use nix::sched::{CloneFlags, setns};
 use nix::sys::socket::{
-    ControlMessageOwned, MsgFlags, SockaddrIn, SockaddrIn6, recvfrom, sendto, setsockopt, sockopt,
+    ControlMessageOwned, IpMembershipRequest, MsgFlags, SockaddrIn, SockaddrIn6, recvfrom, sendto,
+    setsockopt, sockopt,
 };
-use ospf_wire::{ALL_SPF_ROUTERS_V4, ALL_SPF_ROUTERS_V6, OSPF_IP_PROTO};
+use ospf_wire::{ALL_DR_ROUTERS_V4, ALL_SPF_ROUTERS_V4, ALL_SPF_ROUTERS_V6, OSPF_IP_PROTO};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::unix::AsyncFd;
 
@@ -104,6 +105,30 @@ impl RawOspfV4Socket {
         &self.iface
     }
 
+    /// Join or leave the `AllDRouters` (`224.0.0.6`) multicast group on this interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetError::Nix`] if `IP_ADD_MEMBERSHIP` / `IP_DROP_MEMBERSHIP` fails.
+    pub fn set_all_drouters(&self, local_ip: Ipv4Addr, join: bool) -> Result<(), NetError> {
+        let req = IpMembershipRequest::new(ALL_DR_ROUTERS_V4, Some(local_ip));
+        if join {
+            setsockopt(self.inner.get_ref(), sockopt::IpAddMembership, &req).map_err(|source| {
+                NetError::Nix {
+                    context: format!("join 224.0.0.6 on {}", self.iface),
+                    source,
+                }
+            })
+        } else {
+            setsockopt(self.inner.get_ref(), sockopt::IpDropMembership, &req).map_err(|source| {
+                NetError::Nix {
+                    context: format!("leave 224.0.0.6 on {}", self.iface),
+                    source,
+                }
+            })
+        }
+    }
+
     /// Send an encoded OSPFv2 packet to `dst`.
     ///
     /// # Errors
@@ -139,6 +164,17 @@ impl RawOspfV4Socket {
     ///
     /// Returns [`NetError`] on socket receive failure.
     pub async fn recv(&self) -> Result<(Ipv4Addr, Ipv4Addr, Vec<u8>), NetError> {
+        let (src, dst, _ttl, bytes) = self.recv_with_ttl().await?;
+        Ok((src, dst, bytes))
+    }
+
+    /// Receive one OSPFv2 packet, stripping the outer IPv4 header and returning
+    /// `(src_ip, dst_ip, ip_ttl, ospf_payload)` for RFC 2328 §8.2 validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetError`] on socket receive failure.
+    pub async fn recv_with_ttl(&self) -> Result<(Ipv4Addr, Ipv4Addr, u8, Vec<u8>), NetError> {
         let mut buf = vec![0u8; 4096];
         loop {
             let mut guard = self.inner.readable().await.map_err(|source| NetError::Io {
@@ -157,9 +193,10 @@ impl RawOspfV4Socket {
                     if ihl < 20 || ihl > n {
                         continue;
                     }
+                    let ttl = buf[8];
                     let src = Ipv4Addr::new(buf[12], buf[13], buf[14], buf[15]);
                     let dst = Ipv4Addr::new(buf[16], buf[17], buf[18], buf[19]);
-                    return Ok((src, dst, buf[ihl..n].to_vec()));
+                    return Ok((src, dst, ttl, buf[ihl..n].to_vec()));
                 }
                 Ok(Err(source)) => {
                     return Err(NetError::Io {

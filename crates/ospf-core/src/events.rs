@@ -20,6 +20,8 @@ pub enum OspfEvent {
         src: Ipv4Addr,
         /// Destination IPv4 address.
         dst: Ipv4Addr,
+        /// Outer IPv4 TTL (`Some(1)` for on-link packets; `None` if unknown).
+        ttl: Option<u8>,
         /// Raw OSPFv2 payload bytes (IP header stripped).
         bytes: Vec<u8>,
         /// Current monotonic timestamp in milliseconds.
@@ -78,6 +80,13 @@ pub enum OspfAction {
         dst: Ipv6Addr,
         /// Encoded OSPFv3 packet bytes.
         bytes: Vec<u8>,
+    },
+    /// Join or leave the `AllDRouters` (`224.0.0.6`) IPv4 multicast group on `iface`.
+    SetAllDRoutersV2 {
+        /// Interface name.
+        iface: String,
+        /// `true` to join `224.0.0.6` (DR/Backup), `false` to leave.
+        join: bool,
     },
     /// Apply incremental route updates to the kernel FIB.
     Fib(Vec<FibUpdate>),

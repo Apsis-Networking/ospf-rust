@@ -48,6 +48,7 @@ enum InboundPacket {
         iface: String,
         src: Ipv4Addr,
         dst: Ipv4Addr,
+        ttl: u8,
         bytes: Vec<u8>,
     },
     V3 {
@@ -111,40 +112,7 @@ fn map_auth(auth: Option<&ConfigAuth>) -> AuthConfig {
     }
 }
 
-fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface]) -> EngineConfig {
-    let by_name: BTreeMap<&str, &KernelInterface> =
-        kernel_ifaces.iter().map(|k| (k.name.as_str(), k)).collect();
-    let mut interfaces = Vec::with_capacity(file_cfg.interfaces.len());
-    for ic in &file_cfg.interfaces {
-        let kernel = by_name.get(ic.name.as_str()).copied();
-        interfaces.push(InterfaceConfig {
-            name: ic.name.clone(),
-            if_index: kernel.map_or(0, |k| k.if_index),
-            ipv4: kernel.and_then(|k| k.ipv4),
-            ipv6_link_local: kernel.and_then(|k| k.ipv6_link_local),
-            ipv6_prefixes: kernel.map_or_else(Vec::new, |k| k.ipv6_prefixes.clone()),
-            area: ic.area.unwrap_or(file_cfg.area),
-            cost: ic.cost,
-            hello_interval: ic.hello_interval.unwrap_or(file_cfg.hello_interval),
-            dead_interval: ic.dead_interval.unwrap_or(file_cfg.dead_interval),
-            retransmit_interval: ic.retransmit_interval,
-            transmit_delay: ic.transmit_delay,
-            poll_interval: ic.poll_interval,
-            priority: ic.priority,
-            mtu: kernel.map_or(1500, |k| k.mtu),
-            network_type: match ic.network_type {
-                ConfigNetworkType::PointToPoint => NetworkType::PointToPoint,
-                ConfigNetworkType::Broadcast => NetworkType::Broadcast,
-                ConfigNetworkType::Nbma => NetworkType::Nbma,
-                ConfigNetworkType::PointToMultipoint => NetworkType::PointToMultipoint,
-                ConfigNetworkType::Loopback => NetworkType::Loopback,
-            },
-            passive: ic.passive,
-            up: kernel.is_some_and(|k| k.up),
-            auth: map_auth(ic.auth.as_ref()),
-            static_neighbors: ic.neighbors.clone(),
-        });
-    }
+fn map_areas_and_vlinks(file_cfg: &OspfConfig) -> (Vec<AreaConfig>, Vec<VirtualLinkConfig>) {
     let areas = file_cfg
         .areas
         .iter()
@@ -183,6 +151,58 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
             auth: map_auth(vl.auth.as_ref()),
         })
         .collect();
+    (areas, virtual_links)
+}
+
+fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface]) -> EngineConfig {
+    let by_name: BTreeMap<&str, &KernelInterface> =
+        kernel_ifaces.iter().map(|k| (k.name.as_str(), k)).collect();
+    let mut interfaces = Vec::with_capacity(file_cfg.interfaces.len());
+    for ic in &file_cfg.interfaces {
+        let kernel = by_name.get(ic.name.as_str()).copied();
+        interfaces.push(InterfaceConfig {
+            name: ic.name.clone(),
+            if_index: kernel.map_or(0, |k| k.if_index),
+            ipv4: kernel.and_then(|k| k.ipv4),
+            ipv6_link_local: kernel.and_then(|k| k.ipv6_link_local),
+            ipv6_prefixes: kernel.map_or_else(Vec::new, |k| k.ipv6_prefixes.clone()),
+            area: ic.area.unwrap_or(file_cfg.area),
+            cost: ic.cost,
+            hello_interval: ic.hello_interval.unwrap_or(file_cfg.hello_interval),
+            dead_interval: ic.dead_interval.unwrap_or(file_cfg.dead_interval),
+            retransmit_interval: ic.retransmit_interval,
+            transmit_delay: ic.transmit_delay,
+            poll_interval: ic.poll_interval,
+            priority: ic.priority,
+            mtu: kernel.map_or(1500, |k| k.mtu),
+            network_type: match ic.network_type {
+                ConfigNetworkType::PointToPoint => NetworkType::PointToPoint,
+                ConfigNetworkType::Broadcast => NetworkType::Broadcast,
+                ConfigNetworkType::Nbma => NetworkType::Nbma,
+                ConfigNetworkType::PointToMultipoint => NetworkType::PointToMultipoint,
+                ConfigNetworkType::Loopback => NetworkType::Loopback,
+            },
+            passive: ic.passive,
+            up: kernel.is_some_and(|k| k.up),
+            auth: map_auth(ic.auth.as_ref()),
+            static_neighbors: ic.neighbors.clone(),
+        });
+    }
+    let (areas, virtual_links) = map_areas_and_vlinks(file_cfg);
+    let ospf_names: std::collections::BTreeSet<&str> = file_cfg
+        .interfaces
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    let connected_v4 = if file_cfg.redistribute_connected {
+        kernel_ifaces
+            .iter()
+            .filter(|k| k.up && !ospf_names.contains(k.name.as_str()))
+            .filter_map(|k| k.ipv4.map(|n| n.trunc()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     EngineConfig {
         router_id: file_cfg.router_id,
         area: file_cfg.area,
@@ -201,7 +221,7 @@ fn build_engine_config(file_cfg: &OspfConfig, kernel_ifaces: &[KernelInterface])
         areas,
         virtual_links,
         interfaces,
-        connected_v4: Vec::new(),
+        connected_v4,
         connected_v6: Vec::new(),
     }
 }
@@ -229,13 +249,14 @@ fn bind_sockets(
                     let name = iface.name.clone();
                     tokio::spawn(async move {
                         loop {
-                            match sock.recv().await {
-                                Ok((src, dst, bytes)) => {
+                            match sock.recv_with_ttl().await {
+                                Ok((src, dst, ttl, bytes)) => {
                                     if tx
                                         .send(InboundPacket::V2 {
                                             iface: name.clone(),
                                             src,
                                             dst,
+                                            ttl,
                                             bytes,
                                         })
                                         .await
@@ -296,6 +317,7 @@ fn bind_sockets(
 
 async fn apply_actions(
     actions: Vec<OspfAction>,
+    cfg: &EngineConfig,
     v4_socks: &BTreeMap<String, Arc<RawOspfV4Socket>>,
     v6_socks: &BTreeMap<String, Arc<RawOspfV6Socket>>,
     fib: &dyn FibBackend,
@@ -319,6 +341,18 @@ async fn apply_actions(
                     && let Err(err) = sock.send_to(dst, &bytes).await
                 {
                     warn!(%iface, %dst, %err, "failed to send OSPFv3 packet");
+                }
+            }
+            OspfAction::SetAllDRoutersV2 { iface, join } => {
+                if let Some(sock) = v4_socks.get(&iface)
+                    && let Some(local_ip) = cfg
+                        .interfaces
+                        .iter()
+                        .find(|i| i.name == iface)
+                        .and_then(|i| i.ipv4.map(|n| n.addr()))
+                    && let Err(err) = sock.set_all_drouters(local_ip, join)
+                {
+                    warn!(%iface, join, %err, "failed to update AllDRouters membership");
                 }
             }
             OspfAction::Fib(updates) => {
@@ -374,19 +408,19 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         tokio::select! {
             _ = tick.tick() => {
                 let actions = engine.handle_event(OspfEvent::Tick { now_ms: now_ms() });
-                apply_actions(actions, &v4_socks, &v6_socks, &fib).await;
+                apply_actions(actions, engine.config(), &v4_socks, &v6_socks, &fib).await;
             }
             Some(pkt) = pkt_rx.recv() => {
                 let event = match pkt {
-                    InboundPacket::V2 { iface, src, dst, bytes } => OspfEvent::PacketV2 {
-                        iface, src, dst, bytes, now_ms: now_ms(),
+                    InboundPacket::V2 { iface, src, dst, ttl, bytes } => OspfEvent::PacketV2 {
+                        iface, src, dst, ttl: Some(ttl), bytes, now_ms: now_ms(),
                     },
                     InboundPacket::V3 { iface, src, dst, bytes } => OspfEvent::PacketV3 {
                         iface, src, dst, bytes, now_ms: now_ms(),
                     },
                 };
                 let actions = engine.handle_event(event);
-                apply_actions(actions, &v4_socks, &v6_socks, &fib).await;
+                apply_actions(actions, engine.config(), &v4_socks, &v6_socks, &fib).await;
             }
             accept_res = listener.accept() => {
                 if let Ok((stream, _)) = accept_res {
@@ -466,7 +500,7 @@ async fn reload_config(
                     config: new_cfg,
                     now_ms: ts_ms,
                 });
-                apply_actions(actions, v4_socks, v6_socks, fib).await;
+                apply_actions(actions, engine.config(), v4_socks, v6_socks, fib).await;
                 info!("configuration reloaded successfully");
             }
             Err(err) => error!(%err, "failed to re-discover interfaces on reload"),
@@ -564,7 +598,7 @@ mod tests {
                 metric: 10,
             })]),
         ];
-        apply_actions(actions, &v4, &v6, &fib).await;
+        apply_actions(actions, &EngineConfig::default(), &v4, &v6, &fib).await;
         assert_eq!(fib.snapshot().len(), 1);
 
         let dir = tempfile::tempdir();

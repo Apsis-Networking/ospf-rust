@@ -104,7 +104,8 @@ impl OspfEngine {
             OspfEvent::PacketV2 {
                 iface,
                 src,
-                dst: _,
+                dst,
+                ttl,
                 bytes,
                 now_ms,
             } => {
@@ -112,7 +113,7 @@ impl OspfEngine {
                     && self.v2.on_packet(
                         &self.config,
                         &cfg_iface,
-                        src,
+                        (src, dst, ttl),
                         &bytes,
                         now_ms,
                         &mut actions,
@@ -224,7 +225,7 @@ impl OspfEngine {
                 self.v2.on_link_up(&iface, now_ms);
             }
         } else {
-            self.v2.on_link_down(iface_name);
+            self.v2.on_link_down(iface_name, actions);
             self.v3.on_link_down(iface_name);
         }
         self.v2.refresh_and_flood(&self.config, now_ms, actions);
