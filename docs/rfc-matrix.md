@@ -44,7 +44,7 @@ is present in the daemon.
 | Area | Feature | Status |
 | :--- | :--- | :--- |
 | Control plane | Unix control-socket permissions, peer credential checks, and request authorization | Implemented |
-| Control plane | Bounded RPC reads, request timeouts, and non-blocking connection handling | Unimplemented |
+| Control plane | Bounded RPC reads, request timeouts, and non-blocking connection handling | Partial |
 | Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Partial |
 | Process | Privilege/capability drop after opening raw sockets and netlink | Unimplemented |
 | Process | Seccomp/sandboxing for the daemon process | Unimplemented |
@@ -57,6 +57,6 @@ is present in the daemon.
 - OSPFv3 supports inter-area summaries, ASBR reachability, E1/E2 connected redistribution and NSSA translation. IPv6 range aggregation and multiple competing inter-area ASBR paths remain open. Broadcast links elect a DR and BDR by router ID, manage ff02::6 membership and use Network-LSAs for transit SPF. Network-referenced prefix aggregation remains open.
 - OSPFv3 database exchange and flooding separate link, area and AS scopes. Local LSAs refresh and obsolete advertisements flush. Reliable retransmission and database exchange pagination remain open.
 - RFC 4552 uses mandatory inbound and outbound XFRM socket policies. Security associations are externally provisioned. Live ESP interoperability remains unverified.
-- Reload stages all sockets and cancels retired readers. RPC result reporting remains open.
 - RFC 7166 supports one HMAC-SHA-256 association per link, authenticated source addresses, per-type replay checks and persistent transmit epochs. Timed key rollover and multiple simultaneous receive keys remain open.
 - Graceful restart helpers honor link-local grace requests from Full neighbors until expiry, flush or a received topology change. Local process restart with forwarding-state preservation and full database resynchronization remain open.
+- RPC framing and deadlines are bounded. Concurrent handling and reload result reporting remain open.
