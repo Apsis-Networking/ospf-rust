@@ -176,7 +176,7 @@ impl RawOspfV6Socket {
     pub async fn recv_with_destination(&self) -> Result<(Ipv6Addr, Ipv6Addr, Vec<u8>), NetError> {
         use nix::sys::socket::recvmsg;
         let mut control = nix::cmsg_space!(nix::libc::in6_pktinfo, i32);
-        let mut buf = vec![0u8; 4096];
+        let mut buf = vec![0u8; usize::from(u16::MAX)];
         loop {
             let mut guard = self.inner.readable().await.map_err(|source| NetError::Io {
                 context: format!("wait v6 readable on {}", self.iface),

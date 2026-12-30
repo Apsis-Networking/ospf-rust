@@ -143,7 +143,7 @@ impl RawOspfV4Socket {
     ///
     /// Returns [`NetError`] on socket receive failure.
     pub async fn recv_with_ttl(&self) -> Result<(Ipv4Addr, Ipv4Addr, u8, Vec<u8>), NetError> {
-        let mut buf = vec![0u8; 4096];
+        let mut buf = vec![0u8; usize::from(u16::MAX)];
         loop {
             let mut guard = self.inner.readable().await.map_err(|source| NetError::Io {
                 context: format!("wait readable on {}", self.iface),

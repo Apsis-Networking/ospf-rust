@@ -2,8 +2,8 @@
 # Run after cargo build --bins. Each router has its own disposable network stack.
 set -euo pipefail
 case "${1-}" in
-    esp|at|clear-peer|restart|no-helper) ;;
-    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper" >&2; exit 2 ;;
+    esp|at|clear-peer|restart|no-helper|jumbo) ;;
+    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper|jumbo" >&2; exit 2 ;;
 esac
 exec unshare --user --map-root-user --net bash -seu -o pipefail -- "$1" <<'ROUTERS'
 work=$(mktemp -d)
@@ -33,11 +33,13 @@ for id in 1 2; do
     "${run[@]}" ip link set "lan$id" up
     "${run[@]}" ip address add "10.1.1.$id/24" dev "lan$id"
     "${run[@]}" ip -6 address add "fe80::$id/64" dev "lan$id" nodad
+    if [[ $1 == jumbo ]]; then "${run[@]}" ip link set "lan$id" mtu 9000; fi
     helper=0
     if [[ $1 == restart ]]; then helper=20; fi
     cat > "$work/$id.yaml" <<CFG
 router_id: 10.0.0.$id
 ipv6: true
+redistribute_connected: false
 hello_interval: 1
 dead_interval: 4
 restart_helper_secs: ${helper}
@@ -82,6 +84,23 @@ if [[ $1 == clear-peer ]]; then
     exit 0
 fi
 wait_route -6 2001:db8::2
+if [[ $1 == jumbo ]]; then
+    nsenter -t "$ns" -n bash -eu <<'LINKS'
+for i in {1..140}; do
+    ip link add test$i type dummy
+    ip link set test$i up
+    ip address add "172.16.$i.1/24" dev test$i
+    ip -6 address add "2001:db8:$i::1/64" dev test$i nodad
+done
+LINKS
+    sed -i 's/redistribute_connected: false/redistribute_connected: true/' "$work/2.yaml"
+    target/debug/ospfctl --socket "$work/2.sock" reload
+    for attempt in {1..60}; do
+        if [[ $(ip -4 route show proto 188 | wc -l) == 141 && $(ip -6 route show proto 188 | wc -l) == 141 ]]; then exit 0; fi
+        sleep .25
+    done
+    exit 1
+fi
 if [[ $1 == esp ]]; then
     ip -s xfrm state list nokeys | grep -E '[1-9][0-9]*\(packets\)'
 fi

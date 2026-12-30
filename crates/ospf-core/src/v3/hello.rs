@@ -23,7 +23,7 @@ impl V3Engine {
         }
         if iface.ipv6_link_local.is_none() {
             return false;
-        };
+        }
         let dead_at = now_ms.saturating_add(u64::from(hello.dead_interval) * 1000);
         let key = (iface.name.clone(), peer_rid);
         if !crate::limits::admit(
