@@ -93,19 +93,47 @@ impl FibBackend for FakeFibBackend {
 // Include priority so a failed withdrawal remains tracked after a metric change.
 type Installed = BTreeMap<(IpNet, u32), RouteEntry>;
 
+#[derive(Default)]
+struct FibState {
+    installed: Installed,
+    retry: bool,
+}
+
 /// Linux `rtnetlink` implementation of [`FibBackend`].
 #[derive(Clone)]
 pub struct RtnetlinkFibBackend {
     handle: Handle,
-    // Linux includes priority in the route key. A replace with a new
-    // priority leaves the previous route live until explicitly withdrawn.
-    installed: std::sync::Arc<tokio::sync::Mutex<Installed>>,
+    state: std::sync::Arc<tokio::sync::Mutex<FibState>>,
 }
 
 impl RtnetlinkFibBackend {
+    /// Return the last confirmed kernel routes, excluding rejected installations.
+    pub async fn snapshot(&self) -> Vec<RouteEntry> {
+        self.state
+            .lock()
+            .await
+            .installed
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Retry incomplete updates against the latest desired routes.
+    ///
+    /// # Errors
+    /// Returns an error if any outstanding route cannot be updated.
+    pub async fn retry(&self, desired: &[RouteEntry]) -> Result<(), NetError> {
+        let mut state = self.state.lock().await;
+        if state.retry {
+            self.sync_routes(&mut state.installed, desired).await?;
+            state.retry = false;
+        }
+        Ok(())
+    }
+
     /// Check the exact kernel keys recorded by this instance before saving a restart.
     pub async fn owns_routes(&self, routes: &[RouteEntry]) -> bool {
-        let known = self.installed.lock().await;
+        let known = &self.state.lock().await.installed;
         let Ok(present) = self.kernel_keys().await else {
             return false;
         };
@@ -118,7 +146,7 @@ impl RtnetlinkFibBackend {
 
     /// Resume ownership of protocol-188 priorities from a trusted same-namespace checkpoint.
     pub async fn resume_routes(&self, routes: &[RouteEntry]) {
-        *self.installed.lock().await = routes
+        self.state.lock().await.installed = routes
             .iter()
             .map(|r| ((r.prefix, r.metric), r.clone()))
             .collect();
@@ -128,7 +156,7 @@ impl RtnetlinkFibBackend {
     pub fn new(handle: Handle) -> Self {
         Self {
             handle,
-            installed: std::sync::Arc::default(),
+            state: std::sync::Arc::default(),
         }
     }
 
@@ -258,20 +286,24 @@ impl RtnetlinkFibBackend {
 #[async_trait]
 impl FibBackend for RtnetlinkFibBackend {
     async fn reconcile(&self, desired: &[RouteEntry]) -> Result<(), NetError> {
-        let mut installed = self.installed.lock().await;
-        if !installed.is_empty() {
+        let mut state = self.state.lock().await;
+        if !state.installed.is_empty() {
             let present = self.kernel_keys().await?;
-            installed.retain(|key, _| present.contains(key));
+            state.installed.retain(|key, _| present.contains(key));
         }
-        self.sync_routes(&mut installed, desired).await
+        let result = self.sync_routes(&mut state.installed, desired).await;
+        state.retry = result.is_err();
+        result
     }
 
     async fn apply(&self, updates: &[FibUpdate]) -> Result<(), NetError> {
         if updates.is_empty() {
             return Ok(());
         }
-        let mut installed = self.installed.lock().await;
-        self.apply_batch(&mut installed, updates).await
+        let mut state = self.state.lock().await;
+        let result = self.apply_batch(&mut state.installed, updates).await;
+        state.retry |= result.is_err();
+        result
     }
 }
 

@@ -155,6 +155,8 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut retry = tokio::time::interval(Duration::from_secs(2));
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut restart_request = None;
     let mut planned = signal(SignalKind::user_defined2())?;
     let mut sighup = signal(SignalKind::hangup()).context("register SIGHUP")?;
@@ -165,6 +167,9 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         tokio::select! {
             Some(())=changes.recv()=>{pending=true;}
             _=check.tick()=>{pending=true;}
+            _=retry.tick()=>{
+                if let Err(err)=fib.retry(engine.routes()).await{warn!(%err,"route updates still pending");}
+            }
             _ = tick.tick() => {
                 if std::mem::take(&mut pending) && let Err(err)=active.refresh(None,&mut engine,&mut sockets,&fib,now_ms()).await{warn!(%err,"interface refresh failed");}
                 let recovering=engine.recovering();
@@ -202,7 +207,9 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                 if reply.is_closed(){continue;}
                 let response=if req==RpcRequest::Reload{
                     control::reload_response(active.refresh(Some(&cli.config),&mut engine,&mut sockets,&fib,now_ms()).await)
-                }else{control::query(&req,&engine,now_ms())};
+                }else{
+                    control::query(&req,&engine,now_ms(),fib.snapshot().await)
+                };
                 let _=reply.send(response);
             }
             _ = sighup.recv() => {
@@ -227,8 +234,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         }
     }
 
-    let withdraw = engine.withdraw_all_routes();
-    if let Err(err) = fib.apply(&withdraw).await {
+    if let Err(err) = fib.reconcile(&[]).await {
         warn!(%err, "failed to withdraw routes on shutdown");
     }
 

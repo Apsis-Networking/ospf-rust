@@ -27,9 +27,12 @@ pub(super) fn listen(listener: Control) -> mpsc::Receiver<Request> {
     rx
 }
 
-pub(super) fn reload_response(result: Result<()>) -> RpcResponse {
+pub(super) fn reload_response(result: Result<bool>) -> RpcResponse {
     match result {
-        Ok(()) => RpcResponse::Ok {
+        Ok(false) => RpcResponse::Error {
+            message: "configuration loaded, kernel route updates pending".into(),
+        },
+        Ok(true) => RpcResponse::Ok {
             data: serde_json::json!({"reloaded":true}),
         },
         Err(err) => {
@@ -41,8 +44,14 @@ pub(super) fn reload_response(result: Result<()>) -> RpcResponse {
     }
 }
 
-pub(super) fn query(req: &RpcRequest, engine: &OspfEngine, now: u64) -> RpcResponse {
-    let snap = engine.snapshot(now);
+pub(super) fn query(
+    req: &RpcRequest,
+    engine: &OspfEngine,
+    now: u64,
+    installed: Vec<ospf_core::RouteEntry>,
+) -> RpcResponse {
+    let mut snap = engine.snapshot(now);
+    snap.routes = installed;
     match req {
         RpcRequest::Health => RpcResponse::Ok {
             data: serde_json::json!({"status":"ok","router_id":snap.router_id,"neighbors":snap.neighbors.len(),"routes":snap.routes.len()}),
@@ -76,7 +85,7 @@ async fn idle_client_does_not_block_health() -> Result<()> {
         .await?
         .ok_or_else(|| anyhow::anyhow!("closed"))?;
     let engine = OspfEngine::new(super::EngineConfig::default());
-    assert!(reply.send(query(&req, &engine, 0)).is_ok());
+    assert!(reply.send(query(&req, &engine, 0, vec![])).is_ok());
     assert_eq!(client.await??["status"], "ok");
     assert!(matches!(
         reload_response(Err(anyhow::anyhow!("failed"))),

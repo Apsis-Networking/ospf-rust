@@ -17,13 +17,13 @@ impl Active {
         sockets: &mut Sockets,
         fib: &dyn FibBackend,
         ts_ms: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let loaded = path.map(OspfConfig::from_file).transpose()?;
         let file = loaded.as_ref().unwrap_or(&self.file);
         let cfg = build_engine_config(file, &discover_interfaces(&self.handle).await?);
         if path.is_none() && engine.config() == &cfg {
             fib.reconcile(engine.routes()).await?;
-            return Ok(());
+            return Ok(true);
         }
         let mut next = Sockets::bind(&cfg, file)?;
         next.open_associations(file)?;
@@ -60,7 +60,8 @@ impl Active {
         apply_actions(actions, engine.config(), sockets, fib).await;
         if let Err(err) = fib.reconcile(engine.routes()).await {
             tracing::warn!(%err,"configuration loaded but route reconciliation failed");
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 }
