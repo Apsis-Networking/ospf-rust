@@ -76,35 +76,41 @@ impl FibBackend for FakeFibBackend {
     }
 }
 
+// Include priority so a failed withdrawal remains tracked after a metric change.
+type Installed = BTreeMap<(IpNet, u32), RouteEntry>;
+
 /// Linux `rtnetlink` implementation of [`FibBackend`].
 #[derive(Clone)]
 pub struct RtnetlinkFibBackend {
     handle: Handle,
     // Linux includes priority in the route key. A replace with a new
     // priority leaves the previous route live until explicitly withdrawn.
-    priorities: std::sync::Arc<tokio::sync::Mutex<BTreeMap<IpNet, u32>>>,
+    installed: std::sync::Arc<tokio::sync::Mutex<Installed>>,
 }
 
 impl RtnetlinkFibBackend {
     /// Check the exact kernel keys recorded by this instance before saving a restart.
     pub async fn owns_routes(&self, routes: &[RouteEntry]) -> bool {
-        let known = self.priorities.lock().await;
+        let known = self.installed.lock().await;
         known.len() == routes.len()
             && routes
                 .iter()
-                .all(|r| known.get(&r.prefix) == Some(&r.metric))
+                .all(|r| known.get(&(r.prefix, r.metric)) == Some(r))
     }
 
     /// Resume ownership of protocol-188 priorities from a trusted same-namespace checkpoint.
     pub async fn resume_routes(&self, routes: &[RouteEntry]) {
-        *self.priorities.lock().await = routes.iter().map(|r| (r.prefix, r.metric)).collect();
+        *self.installed.lock().await = routes
+            .iter()
+            .map(|r| ((r.prefix, r.metric), r.clone()))
+            .collect();
     }
     /// Wrap an existing `rtnetlink::Handle`.
     #[must_use]
     pub fn new(handle: Handle) -> Self {
         Self {
             handle,
-            priorities: std::sync::Arc::default(),
+            installed: std::sync::Arc::default(),
         }
     }
 
@@ -237,36 +243,58 @@ impl FibBackend for RtnetlinkFibBackend {
         if updates.is_empty() {
             return Ok(());
         }
-        let mut priorities = self.priorities.lock().await;
+        let mut installed = self.installed.lock().await;
         let if_map = self.resolve_if_indices().await?;
-        for upd in updates {
-            match upd {
-                FibUpdate::Install(entry) => {
-                    let msg = Self::build_route_message(entry, &if_map)?;
+        let mut result = Ok(());
+        for update in updates {
+            // An error on one destination must not skip unrelated updates.
+            let applied = self.apply_one(&mut installed, update, &if_map).await;
+            result = result.and(applied);
+        }
+        result
+    }
+}
+
+impl RtnetlinkFibBackend {
+    async fn apply_one(
+        &self,
+        installed: &mut Installed,
+        update: &FibUpdate,
+        if_map: &BTreeMap<String, u32>,
+    ) -> Result<(), NetError> {
+        let (prefix, keep) = match update {
+            FibUpdate::Install(entry) => {
+                let key = (entry.prefix, entry.metric);
+                if installed.get(&key) != Some(entry) {
+                    let msg = Self::build_route_message(entry, if_map)?;
+                    // Linux replacement ignores protocol when matching an existing route.
+                    // Delete only our own same-priority path, then add exclusively.
+                    if installed.contains_key(&key) {
+                        self.remove_route(key.0, key.1).await?;
+                        installed.remove(&key);
+                    }
                     self.handle
                         .route()
                         .add(msg)
-                        .replace()
                         .execute()
                         .await
                         .map_err(|source| NetError::Rtnetlink {
                             context: format!("install route {}", entry.prefix),
                             source,
                         })?;
-                    if let Some(&old) = priorities.get(&entry.prefix)
-                        && old != entry.metric
-                    {
-                        self.remove_route(entry.prefix, old).await?;
-                    }
-                    priorities.insert(entry.prefix, entry.metric);
+                    installed.insert(key, entry.clone());
                 }
-                FibUpdate::Remove(prefix) => {
-                    if let Some(&metric) = priorities.get(prefix) {
-                        self.remove_route(*prefix, metric).await?;
-                        priorities.remove(prefix);
-                    }
-                }
+                (entry.prefix, Some(entry.metric))
             }
+            FibUpdate::Remove(prefix) => (*prefix, None),
+        };
+        let stale: Vec<_> = installed
+            .range((prefix, 0)..=(prefix, u32::MAX))
+            .filter_map(|(&(_, metric), _)| (Some(metric) != keep).then_some(metric))
+            .collect();
+        for metric in stale {
+            self.remove_route(prefix, metric).await?;
+            installed.remove(&(prefix, metric));
         }
         Ok(())
     }

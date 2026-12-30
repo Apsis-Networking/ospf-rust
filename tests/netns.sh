@@ -2,8 +2,8 @@
 # Run after cargo build --bins. Each router has its own disposable network stack.
 set -euo pipefail
 case "${1-}" in
-    esp|at|clear-peer|restart|no-helper|jumbo) ;;
-    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper|jumbo" >&2; exit 2 ;;
+    esp|at|clear-peer|restart|no-helper|jumbo|ownership) ;;
+    *) echo "usage: $0 esp|at|clear-peer|restart|no-helper|jumbo|ownership" >&2; exit 2 ;;
 esac
 exec unshare --user --map-root-user --net bash -seu -o pipefail -- "$1" <<'ROUTERS'
 work=$(mktemp -d)
@@ -34,6 +34,9 @@ for id in 1 2; do
     "${run[@]}" ip address add "10.1.1.$id/24" dev "lan$id"
     "${run[@]}" ip -6 address add "fe80::$id/64" dev "lan$id" nodad
     if [[ $1 == jumbo ]]; then "${run[@]}" ip link set "lan$id" mtu 9000; fi
+    if [[ $1 == ownership && $id == 1 ]]; then
+        ip -4 route add 10.0.0.2/32 dev lo metric 10 proto static
+    fi
     helper=0
     if [[ $1 == restart ]]; then helper=20; fi
     cat > "$work/$id.yaml" <<CFG
@@ -74,6 +77,20 @@ wait_route() {
     target/debug/ospfctl --socket "$work/1.sock" neighbors
     return 1
 }
+if [[ $1 == ownership ]]; then
+    wait_route -6 2001:db8::2
+    for attempt in {1..60}; do
+        if nsenter -t "$ns" -n ip -4 route show proto 188 | grep -Fq '10.0.0.1 via'; then break; fi
+        sleep .25
+    done
+    nsenter -t "$ns" -n ip -4 route show proto 188 | grep -F '10.0.0.1 via'
+    sleep 1
+    ip -4 route show exact 10.0.0.2/32 | grep 'proto static'
+    kill -TERM "${pids[0]}"
+    wait "${pids[0]}"
+    ip -4 route show exact 10.0.0.2/32 | grep 'proto static'
+    exit 0
+fi
 wait_route -4 10.0.0.2
 if [[ $1 == clear-peer ]]; then
     sleep 5
