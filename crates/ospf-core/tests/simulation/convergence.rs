@@ -140,3 +140,63 @@ fn v3_dead_interval() -> Result {
     assert_eq!(n.len(), 2, "{n:?}");
     Ok(())
 }
+
+use ospf_wire::v2::{AsExternalLsaV2, LsaBodyV2, LsaV2, RouterLinkType, RouterLinkV2, RouterLsaV2};
+
+fn fa_route(reachable: bool) -> Result<Vec<ospf_core::RouteEntry>> {
+    let cfg = cfg(1)?;
+    let mut db = BTreeMap::new();
+    let mut insert = |l: LsaV2| {
+        db.insert(l.header.key(), l);
+    };
+    let peer = Ipv4Addr::from(2);
+    if reachable {
+        for (rid, nbr, addr, flags) in [
+            (cfg.router_id, peer, "10.0.0.1", 0),
+            (peer, cfg.router_id, "10.0.0.2", 2),
+        ] {
+            insert(LsaV2::new(
+                0,
+                2,
+                rid,
+                rid,
+                1,
+                LsaBodyV2::Router(RouterLsaV2 {
+                    flags,
+                    links: vec![RouterLinkV2 {
+                        link_id: nbr,
+                        link_type: RouterLinkType::PointToPoint,
+                        link_data: addr.parse()?,
+                        metric: 10,
+                    }],
+                }),
+            ));
+        }
+    }
+    insert(LsaV2::new(
+        0,
+        2,
+        "172.16.0.0".parse()?,
+        peer,
+        1,
+        LsaBodyV2::AsExternal(AsExternalLsaV2 {
+            network_mask: "255.255.0.0".parse()?,
+            external_type2: false,
+            metric: 7,
+            forwarding_address: "10.0.0.2".parse()?,
+            external_route_tag: 0,
+        }),
+    ));
+    Ok(ospf_core::compute_spf_v2(
+        cfg.router_id,
+        &db,
+        &cfg.interfaces,
+        &BTreeMap::from([(("eth0".into(), peer), "10.0.0.2".parse()?)]),
+    ))
+}
+#[test]
+fn disconnected_asbr() -> Result {
+    let r = fa_route(false)?;
+    assert!(r.is_empty(), "{r:?}");
+    Ok(())
+}

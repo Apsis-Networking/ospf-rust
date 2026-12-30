@@ -35,7 +35,7 @@ pub(super) fn process_external_lsas(
         let LsaBodyV2::AsExternal(ext) = &lsa.body else {
             continue;
         };
-        if ext.metric >= LS_INFINITY {
+        if ext.metric >= LS_INFINITY || !asbr_table.contains_key(&lsa.header.advertising_router) {
             continue;
         }
         let Some(net) = ipv4_net_from_mask(lsa.header.link_state_id, ext.network_mask) else {
