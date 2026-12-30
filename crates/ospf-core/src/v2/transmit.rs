@@ -139,6 +139,25 @@ impl V2Engine {
         pkt: &OspfV2Packet,
         actions: &mut Vec<OspfAction>,
     ) {
+        if let OspfV2Body::Lsu(lsas) = &pkt.body {
+            for batch in batches(iface, lsas) {
+                let update = OspfV2Packet {
+                    header: pkt.header.clone(),
+                    body: OspfV2Body::Lsu(batch.to_vec()),
+                };
+                self.send_one(iface, dst, &update, actions);
+            }
+        } else {
+            self.send_one(iface, dst, pkt, actions);
+        }
+    }
+    fn send_one(
+        &mut self,
+        iface: &InterfaceConfig,
+        dst: Ipv4Addr,
+        pkt: &OspfV2Packet,
+        actions: &mut Vec<OspfAction>,
+    ) {
         if self.vlinks.iter().any(|vl| vl.iface_name == iface.name) {
             if let Some(vl) = self.vlinks.iter_mut().find(|v| v.iface_name == iface.name)
                 && let Some(phys) = vl.local_iface.clone()
@@ -163,4 +182,35 @@ impl V2Engine {
             bytes,
         });
     }
+}
+
+// Account for IPv4, common OSPF header, LSU count and an optional MD5 digest.
+// A single indivisible advertisement may still require IP fragmentation.
+pub(super) fn batches<'a>(
+    iface: &InterfaceConfig,
+    mut lsas: &'a [LsaV2],
+) -> impl Iterator<Item = &'a [LsaV2]> {
+    let digest = if matches!(iface.auth, crate::AuthConfig::Md5 { .. }) {
+        16
+    } else {
+        0
+    };
+    let limit = usize::from(iface.mtu).saturating_sub(20 + 24 + 4 + digest);
+    std::iter::from_fn(move || {
+        if lsas.is_empty() {
+            return None;
+        }
+        let mut size = 0;
+        let count = lsas
+            .iter()
+            .take_while(|lsa| {
+                size += usize::from(lsa.header.length);
+                size <= limit
+            })
+            .count()
+            .max(1);
+        let (batch, rest) = lsas.split_at(count);
+        lsas = rest;
+        Some(batch)
+    })
 }

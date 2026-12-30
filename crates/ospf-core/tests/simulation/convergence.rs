@@ -665,3 +665,32 @@ fn v2_poll() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn v2_packet_size() -> Result {
+    let mut a = cfg(1)?;
+    let mut bus = pair(a.clone(), cfg(2)?);
+    a.redistribute_connected = true;
+    for n in 1..=140 {
+        a.connected_v4.push(format!("172.16.{n}.0/24").parse()?);
+    }
+    let actions = bus
+        .routers
+        .get_mut("a")
+        .ok_or("a")?
+        .handle_event(OspfEvent::ConfigUpdated {
+            config: a,
+            now_ms: bus.now_ms,
+        });
+    assert!(actions.len() > 1);
+    for action in actions {
+        if let OspfAction::SendV2 { bytes, .. } = action {
+            assert!(
+                bytes.len() + 20 <= 1500,
+                "{} bytes incl. IP",
+                bytes.len() + 20
+            );
+        }
+    }
+    Ok(())
+}

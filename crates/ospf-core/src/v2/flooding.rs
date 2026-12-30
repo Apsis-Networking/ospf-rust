@@ -204,32 +204,20 @@ pub fn flood_scoped(
             }
 
             let rt = ifaces.entry(iface_name.clone()).or_default();
-            let rt_state = rt.state;
-            let pkt = OspfV2Packet {
-                header: OspfV2Header {
-                    router_id: config.router_id,
-                    area_id: iface.area,
-                    au_type: 0,
-                    authentication: [0; 8],
-                },
-                body: OspfV2Body::Lsu(aged_lsas),
-            };
-            let wire_auth = iface.auth.to_wire();
-
-            if iface.network_type == NetworkType::Broadcast && rt_state == InterfaceState::DrOther {
-                let seq = rt.next_crypto_seq();
-                actions.push(OspfAction::SendV2 {
-                    iface: iface_name,
-                    dst: ALL_DR_ROUTERS_V4,
-                    bytes: encode_authenticated(&pkt, &wire_auth, seq),
-                });
-            } else {
-                for dst in dsts {
-                    let seq = rt.next_crypto_seq();
+            if iface.network_type == NetworkType::Broadcast && rt.state == InterfaceState::DrOther {
+                dsts = vec![ALL_DR_ROUTERS_V4];
+            }
+            let auth = iface.auth.to_wire();
+            for batch in super::transmit::batches(iface, &aged_lsas) {
+                let pkt = OspfV2Packet {
+                    header: super::v2_header(config.router_id, iface.area),
+                    body: OspfV2Body::Lsu(batch.to_vec()),
+                };
+                for &dst in &dsts {
                     actions.push(OspfAction::SendV2 {
                         iface: iface_name.clone(),
                         dst,
-                        bytes: encode_authenticated(&pkt, &wire_auth, seq),
+                        bytes: encode_authenticated(&pkt, &auth, rt.next_crypto_seq()),
                     });
                 }
             }
@@ -248,22 +236,28 @@ pub fn flood_scoped(
                     }
                 }
             }
-            let pkt = OspfV2Packet {
-                header: OspfV2Header {
-                    router_id: config.router_id,
-                    area_id: Ipv4Addr::UNSPECIFIED,
-                    au_type: 0,
-                    authentication: [0; 8],
-                },
-                body: OspfV2Body::Lsu(aged_lsas),
-            };
-            let seq = vl.crypto_seq;
-            vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
-            actions.push(OspfAction::SendV2 {
-                iface: phys_iface,
-                dst,
-                bytes: encode_authenticated(&pkt, &vl.config.auth.to_wire(), seq),
-            });
+            let mut iface = vl.as_interface_config();
+            if let Some(physical) = config.interfaces.iter().find(|i| i.name == phys_iface) {
+                iface.mtu = physical.mtu;
+            }
+            for batch in super::transmit::batches(&iface, &aged_lsas) {
+                let pkt = OspfV2Packet {
+                    header: OspfV2Header {
+                        router_id: config.router_id,
+                        area_id: Ipv4Addr::UNSPECIFIED,
+                        au_type: 0,
+                        authentication: [0; 8],
+                    },
+                    body: OspfV2Body::Lsu(batch.to_vec()),
+                };
+                let seq = vl.crypto_seq;
+                vl.crypto_seq = vl.crypto_seq.wrapping_add(1);
+                actions.push(OspfAction::SendV2 {
+                    iface: phys_iface.clone(),
+                    dst,
+                    bytes: encode_authenticated(&pkt, &vl.config.auth.to_wire(), seq),
+                });
+            }
         }
     }
 }
