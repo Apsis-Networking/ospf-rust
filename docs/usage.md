@@ -107,3 +107,8 @@ Sending `SIGTERM` or `SIGINT` causes `ospfd` to withdraw all kernel routes it in
 Use a control directory owned by root or the daemon account without group
 or other write permission. The socket uses mode 0600. The daemon checks
 Linux peer credentials and permits requests only from root or its own UID.
+
+The control service admits 32 concurrent clients. Each exchange has a
+five-second deadline, requests are limited to 4096 bytes including the
+newline and the CLI accepts responses up to 16 MiB. A failed parse,
+discovery or socket bind during reload keeps the previous configuration.

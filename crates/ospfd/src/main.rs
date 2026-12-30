@@ -23,7 +23,10 @@ use ospf_rpc::{RpcRequest, RpcResponse, serve_connection};
 use ospf_wire::ALL_SPF_ROUTERS_V6;
 use sockets::{Sockets, apply_actions};
 mod access;
+mod control;
 use access::prepare_socket_listener;
+#[cfg(test)]
+use control::to_rpc_ok;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -126,6 +129,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         "ospfd started"
     );
 
+    let mut requests = control::listen(listener);
     let start = Instant::now();
     let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -155,36 +159,12 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                 let actions = engine.handle_event(event);
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
-            accept_res = listener.accept() => {
-                if let Ok(stream) = accept_res {
-                    let ts = now_ms();
-                    let snap = engine.snapshot(ts);
-                    let mut should_reload = false;
-                    let _ = serve_connection(stream, |req| {
-                        let resp = match req {
-                            RpcRequest::Health => RpcResponse::Ok {
-                                data: serde_json::json!({
-                                    "status": "ok",
-                                    "router_id": snap.router_id,
-                                    "neighbors": snap.neighbors.len(),
-                                    "routes": snap.routes.len(),
-                                }),
-                            },
-                            RpcRequest::Snapshot => to_rpc_ok(&snap),
-                            RpcRequest::Neighbors => to_rpc_ok(&snap.neighbors),
-                            RpcRequest::Lsdb => to_rpc_ok(&snap.lsdb),
-                            RpcRequest::Routes => to_rpc_ok(&snap.routes),
-                            RpcRequest::Reload => {
-                                should_reload = true;
-                                RpcResponse::Ok {
-                                    data: serde_json::json!({ "reloaded": true }),
-                                }
-                            }
-                        };
-                        async move { resp }
-                    }).await;
-                    if should_reload && let Err(err)=reload_config(&cli.config, &handle, &mut engine, &mut sockets, &fib, now_ms()).await{error!(%err,"reload failed");}
-                }
+            Some((req,reply))=requests.recv()=>{
+                if reply.is_closed(){continue;}
+                let response=if req==RpcRequest::Reload{
+                    control::reload_response(reload_config(&cli.config,&handle,&mut engine,&mut sockets,&fib,now_ms()).await)
+                }else{control::query(&req,&engine,now_ms())};
+                let _=reply.send(response);
             }
             _ = sighup.recv() => {
                 info!("received SIGHUP, reloading configuration");
@@ -235,15 +215,6 @@ async fn reload_config(
     apply_actions(actions, engine.config(), sockets, fib).await;
     info!("configuration reloaded");
     Ok(())
-}
-
-fn to_rpc_ok<T: serde::Serialize>(val: &T) -> RpcResponse {
-    match serde_json::to_value(val) {
-        Ok(data) => RpcResponse::Ok { data },
-        Err(err) => RpcResponse::Error {
-            message: err.to_string(),
-        },
-    }
 }
 
 #[cfg(test)]
