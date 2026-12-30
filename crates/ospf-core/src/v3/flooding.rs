@@ -1,0 +1,64 @@
+//! Link state updates and acknowledgments.
+use super::{
+    EngineConfig, InterfaceConfig, Ipv4Addr, Ipv6Addr, LsaV3, NeighborState, Ordering, OspfAction,
+    OspfV3Body, OspfV3Packet, V3Engine, v3_header,
+};
+impl V3Engine {
+    pub(super) fn handle_lsu(
+        &mut self,
+        config: &EngineConfig,
+        iface: &InterfaceConfig,
+        peer_rid: Ipv4Addr,
+        src: Ipv6Addr,
+        lsas: Vec<LsaV3>,
+        actions: &mut Vec<OspfAction>,
+    ) -> bool {
+        let Some(local_ll) = iface.ipv6_link_local else {
+            return false;
+        };
+        let mut acks = Vec::new();
+        let mut to_flood = Vec::new();
+        let mut changed = false;
+
+        for lsa in lsas {
+            acks.push(lsa.header);
+            let key = lsa.header.key();
+            let is_newer = match self.lsdb.get(&key) {
+                None => true,
+                Some(existing) => lsa.header.cmp_freshness(&existing.header) == Ordering::Greater,
+            };
+            if is_newer {
+                self.lsdb.insert(key, lsa.clone());
+                to_flood.push(lsa);
+                changed = true;
+            }
+            if let Some(nbr) = self.neighbors.get_mut(&(iface.name.clone(), peer_rid)) {
+                nbr.requested.remove(&key);
+            }
+        }
+        if !acks.is_empty() {
+            let ack = OspfV3Packet {
+                header: v3_header(config.router_id, iface),
+                body: OspfV3Body::LsAck(acks),
+            };
+            actions.push(OspfAction::SendV3 {
+                iface: iface.name.clone(),
+                src: local_ll,
+                dst: src,
+                bytes: ack.encode(local_ll, src),
+            });
+        }
+        if !to_flood.is_empty() {
+            self.flood(config, &to_flood, Some((&iface.name, peer_rid)), actions);
+        }
+        let nbr_key = (iface.name.clone(), peer_rid);
+        let loading_done = self
+            .neighbors
+            .get(&nbr_key)
+            .is_some_and(|n| n.state == NeighborState::Loading && n.requested.is_empty());
+        if loading_done {
+            return self.promote_neighbor_full(config, &nbr_key, actions) || changed;
+        }
+        changed
+    }
+}
