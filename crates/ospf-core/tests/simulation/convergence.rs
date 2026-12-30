@@ -207,3 +207,67 @@ fn external_metric() -> Result {
     assert_eq!(r.first().map(|r| r.metric), Some(17));
     Ok(())
 }
+
+use ospf_wire::v3::{
+    IntraAreaPrefixLsaV3, LsaBodyV3, LsaV3, OspfV3Prefix, RouterLinkV3, RouterLsaV3,
+};
+
+fn v3_paths(split: bool, options: u32) -> Result<Vec<ospf_core::RouteEntry>> {
+    let cfg = cfg(1)?;
+    let mut db = BTreeMap::new();
+    let mut insert = |id: u32, rid: u32, body| {
+        let l = LsaV3::new(0, id, Ipv4Addr::from(rid), 1, body);
+        db.insert(l.header.key(), l);
+    };
+    let link = |local, remote, rid: u32| RouterLinkV3 {
+        link_type: RouterLinkType::PointToPoint,
+        metric: 10,
+        interface_id: local,
+        neighbor_interface_id: remote,
+        neighbor_router_id: Ipv4Addr::from(rid),
+    };
+    let router = |options, links| {
+        LsaBodyV3::Router(RouterLsaV3 {
+            flags: 0,
+            options,
+            links,
+        })
+    };
+    insert(0, 1, router(19, vec![link(2, 2, 2)]));
+    if split {
+        insert(0, 2, router(options, vec![link(2, 2, 1)]));
+        insert(1, 2, router(options, vec![link(3, 2, 3)]));
+    } else {
+        insert(0, 2, router(options, vec![link(2, 2, 1), link(3, 2, 3)]));
+    }
+    insert(0, 3, router(19, vec![link(2, 3, 2)]));
+    insert(
+        0,
+        3,
+        LsaBodyV3::IntraAreaPrefix(IntraAreaPrefixLsaV3 {
+            ref_ls_type: 0x2001,
+            ref_link_state_id: 0,
+            ref_advertising_router: Ipv4Addr::from(3),
+            prefixes: vec![OspfV3Prefix {
+                prefix_len: 128,
+                prefix_options: 2,
+                metric: 0,
+                address: "2001:db8::3".parse()?,
+            }],
+        }),
+    );
+    let peers = BTreeMap::from([(("eth0".to_string(), Ipv4Addr::from(2)), "fe80::2".parse()?)]);
+    Ok(ospf_core::compute_spf_v3(
+        cfg.router_id,
+        &db,
+        &cfg.interfaces,
+        &peers,
+    ))
+}
+#[test]
+fn v3_router_fragments() -> Result {
+    let expected = v3_paths(false, 19)?;
+    assert_eq!(expected.len(), 1);
+    assert_eq!(v3_paths(true, 19)?, expected);
+    Ok(())
+}

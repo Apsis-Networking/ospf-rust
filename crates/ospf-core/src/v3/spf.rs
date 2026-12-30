@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::{IpNet, Ipv6Net};
 use ospf_wire::v2::RouterLinkType;
-use ospf_wire::v3::{LSA_V3_ROUTER, LsaBodyV3, LsaKeyV3, LsaV3};
+use ospf_wire::v3::{LSA_V3_ROUTER, LsaBodyV3, LsaKeyV3, LsaV3, RouterLsaV3};
 
 use crate::rib::{finalize_routes, insert_route, relax_vertex};
 use crate::types::{InterfaceConfig, Nexthop, RouteEntry};
@@ -38,15 +38,20 @@ pub(super) fn area_paths(
     let mut first_hops: BTreeMap<Ipv4Addr, BTreeSet<Nexthop>> = BTreeMap::new();
     let mut heap: BinaryHeap<Reverse<(u32, Ipv4Addr)>> = BinaryHeap::new();
 
-    let mut router_lsas: BTreeMap<Ipv4Addr, &LsaV3> = BTreeMap::new();
+    let mut router_lsas: BTreeMap<Ipv4Addr, RouterLsaV3> = BTreeMap::new();
     let mut prefix_lsas: Vec<&LsaV3> = Vec::new();
     for lsa in lsdb.values() {
         if lsa.header.is_max_age() {
             continue;
         }
         match &lsa.body {
-            LsaBodyV3::Router(_) => {
-                router_lsas.insert(lsa.header.advertising_router, lsa);
+            LsaBodyV3::Router(router) => {
+                // LSDB key order visits the lowest link state ID first. Its flags
+                // and options describe the router across all fragments.
+                router_lsas
+                    .entry(lsa.header.advertising_router)
+                    .and_modify(|r| r.links.extend_from_slice(&router.links))
+                    .or_insert_with(|| router.clone());
             }
             LsaBodyV3::IntraAreaPrefix(_) => prefix_lsas.push(lsa),
             _ => {}
@@ -61,10 +66,7 @@ pub(super) fn area_paths(
             continue;
         }
         let u_hops = first_hops.get(&u).cloned().unwrap_or_default();
-        let Some(lsa) = router_lsas.get(&u) else {
-            continue;
-        };
-        let LsaBodyV3::Router(rlsa) = &lsa.body else {
+        let Some(rlsa) = router_lsas.get(&u) else {
             continue;
         };
         for link in &rlsa.links {
@@ -100,9 +102,7 @@ pub(super) fn area_paths(
     let routers = first_hops
         .into_iter()
         .filter_map(|(id, hops)| {
-            let LsaBodyV3::Router(r) = &router_lsas.get(&id)?.body else {
-                return None;
-            };
+            let r = router_lsas.get(&id)?;
             Some((id, (*dist.get(&id)?, hops, r.flags)))
         })
         .collect();
@@ -164,7 +164,7 @@ fn prefix_routes(
 
 fn adjacent(
     db: &BTreeMap<LsaKeyV3, LsaV3>,
-    routers: &BTreeMap<Ipv4Addr, &LsaV3>,
+    routers: &BTreeMap<Ipv4Addr, RouterLsaV3>,
     from: Ipv4Addr,
     link: &ospf_wire::v3::RouterLinkV3,
 ) -> Vec<Ipv4Addr> {
@@ -190,9 +190,29 @@ fn adjacent(
         RouterLinkType::PointToPoint => std::slice::from_ref(&dr),
         _ => return vec![],
     };
-    peers.iter().copied().filter(|id|*id!=from && routers.get(id).is_some_and(|l|{
-        matches!(&l.body,LsaBodyV3::Router(r) if r.links.iter().any(|back|back.link_type==link.link_type && if link.link_type==RouterLinkType::Transit{
-            back.neighbor_router_id==dr && back.neighbor_interface_id==link.neighbor_interface_id
-        }else{back.neighbor_router_id==from && back.neighbor_interface_id==link.interface_id && back.interface_id==link.neighbor_interface_id}))
-    })).collect()
+    peers
+        .iter()
+        .copied()
+        .filter(|id| {
+            if *id == from {
+                return false;
+            }
+            let Some(router) = routers.get(id) else {
+                return false;
+            };
+            router.links.iter().any(|back| {
+                if back.link_type != link.link_type {
+                    return false;
+                }
+                if link.link_type == RouterLinkType::Transit {
+                    back.neighbor_router_id == dr
+                        && back.neighbor_interface_id == link.neighbor_interface_id
+                } else {
+                    back.neighbor_router_id == from
+                        && back.neighbor_interface_id == link.interface_id
+                        && back.interface_id == link.neighbor_interface_id
+                }
+            })
+        })
+        .collect()
 }
