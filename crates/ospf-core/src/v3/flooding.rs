@@ -19,6 +19,7 @@ impl V3Engine {
         };
         let mut acks = Vec::new();
         let mut to_flood = Vec::new();
+        let mut corrections = Vec::new();
         let mut changed = false;
 
         for lsa in lsas {
@@ -71,7 +72,10 @@ impl V3Engine {
                     n.pending.remove(&key);
                 }
             }
-            if is_newer && key.advertising_router != config.router_id {
+            if is_newer && key.advertising_router == config.router_id {
+                let correction = self.correct_self_lsa(scope, lsa);
+                corrections.push((scope, correction));
+            } else if is_newer {
                 self.lsdb.insert((scope, key), lsa.clone());
                 to_flood.push((scope, lsa));
                 changed = true;
@@ -89,6 +93,7 @@ impl V3Engine {
                 bytes: ack.encode(local_ll, src),
             });
         }
+        self.flood(config, &corrections, None, actions);
         if !to_flood.is_empty() {
             for n in self.neighbors.values_mut() {
                 n.helper.cancel();

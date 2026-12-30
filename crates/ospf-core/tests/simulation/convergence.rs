@@ -549,3 +549,27 @@ fn v3_missing_lsa_request() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn restart_v6() -> Result {
+    let mut a = cfg(1)?;
+    let mut bus = pair(a.clone(), cfg(2)?);
+    for id in 3..=7 {
+        a.interfaces[1].ipv6_prefixes = vec![format!("2001:db8::{id}/128").parse()?];
+        reload(&mut bus, "a", a.clone());
+        advance(&mut bus, 2);
+    }
+    let old = "2001:db8::7/128".parse::<IpNet>()?;
+    assert!(bus.routers["b"].routes().iter().any(|e| e.prefix == old));
+    bus.add_router("a", cfg(1)?);
+    advance(&mut bus, 30);
+    let r = bus.routers["b"].routes();
+    let current = "2001:db8::1/128".parse::<IpNet>()?;
+    assert!(r.iter().any(|e| e.prefix == current));
+    assert!(
+        !r.iter().any(|e| e.prefix == old),
+        "{r:?} {:?}",
+        bus.routers["b"].snapshot(0).neighbors
+    );
+    Ok(())
+}

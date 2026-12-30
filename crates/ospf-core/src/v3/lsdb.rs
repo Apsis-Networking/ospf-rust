@@ -95,3 +95,21 @@ impl V3Engine {
         refresh || !updates.is_empty()
     }
 }
+
+impl V3Engine {
+    pub(super) fn correct_self_lsa(&mut self, scope: Scope, mut received: LsaV3) -> LsaV3 {
+        let key = (scope, received.header.key());
+        self.self_seq = self.self_seq.max(received.header.ls_sequence_number);
+        if let Some(local) = self.lsdb.get(&key).filter(|lsa| !lsa.header.is_max_age()) {
+            received = local.clone();
+            self.self_seq = super::LsaV2::next_seq(self.self_seq);
+            received.header.ls_sequence_number = self.self_seq;
+            received.header.ls_age = 0;
+            received.finalize();
+        } else {
+            received.header.ls_age = MAX_AGE;
+        }
+        self.lsdb.insert(key, received.clone());
+        received
+    }
+}
