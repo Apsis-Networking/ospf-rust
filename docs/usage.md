@@ -143,3 +143,13 @@ The daemon subscribes to rtnetlink link and IPv4/IPv6 address notifications
 before discovery. It coalesces changes on the routing tick and reconciles
 every 30 seconds. Kernel changes use the active configuration. Only SIGHUP
 and the reload command read new configuration from disk.
+
+### Isolated Linux transport checks
+
+Build with `cargo build --bins`, then run `bash tests/netns.sh esp`,
+`bash tests/netns.sh at` and `bash tests/netns.sh clear-peer`. These checks
+require user and network namespaces, iproute2, OpenSSL and kernel ESP support.
+Each runs two local daemons with disposable veth interfaces. The first two
+verify dual-stack routes, an address addition and link withdrawal. The last
+checks that the ESP policy rejects a cleartext IPv6 peer while IPv4 converges.
+Production ESP security associations must be provisioned externally.
