@@ -1,4 +1,5 @@
 //! Kernel FIB abstraction, `rtnetlink` IPv4/IPv6 route installer, and interface discovery.
+use netlink_packet_route::link::LinkAttribute;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -6,9 +7,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
-use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use netlink_packet_route::address::{AddressAttribute, AddressHeaderFlags};
-use netlink_packet_route::link::{LinkAttribute, LinkFlags};
+use ipnet::IpNet;
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteMessage, RouteNextHop, RouteProtocol,
 };
@@ -20,25 +19,10 @@ use crate::error::NetError;
 /// Linux `RTPROT_OSPF` (188) protocol identifier for kernel routes owned by `ospfd`.
 pub const RTPROT_OSPF: u8 = 188;
 
-/// Kernel interface state discovered via `rtnetlink`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelInterface {
-    /// Interface name.
-    pub name: String,
-    /// Kernel interface index.
-    pub if_index: u32,
-    /// MTU in bytes.
-    pub mtu: u16,
-    /// True if interface is administratively up and carrier running.
-    pub up: bool,
-    /// Primary IPv4 address + mask, if assigned.
-    pub ipv4: Option<Ipv4Net>,
-    /// Link-local IPv6 address (`fe80::/10`), if assigned.
-    pub ipv6_link_local: Option<Ipv6Addr>,
-    /// Global/ULA IPv6 prefixes assigned on this interface.
-    pub ipv6_prefixes: Vec<Ipv6Net>,
-}
-
+mod discovery;
+pub use discovery::{KernelInterface, discover_interfaces};
+#[cfg(test)]
+mod tests;
 /// Port for installing and withdrawing OSPF routes in a forwarding table.
 #[async_trait]
 pub trait FibBackend: Send + Sync {
@@ -285,253 +269,5 @@ impl FibBackend for RtnetlinkFibBackend {
             }
         }
         Ok(())
-    }
-}
-
-/// Discover all network interfaces and their IPv4/IPv6 addresses via `rtnetlink`.
-///
-/// # Errors
-///
-/// Returns [`NetError::Rtnetlink`] if querying links or addresses fails.
-pub async fn discover_interfaces(handle: &Handle) -> Result<Vec<KernelInterface>, NetError> {
-    let mut by_idx: BTreeMap<u32, KernelInterface> = BTreeMap::new();
-    let mut links = handle.link().get().execute();
-    while let Some(link) = links
-        .try_next()
-        .await
-        .map_err(|source| NetError::Rtnetlink {
-            context: "discover links".to_string(),
-            source,
-        })?
-    {
-        let idx = link.header.index;
-        let up = link
-            .header
-            .flags
-            .contains(LinkFlags::Up | LinkFlags::Running);
-        let mut name = String::new();
-        let mut mtu: u16 = 1500;
-        for attr in link.attributes {
-            match attr {
-                LinkAttribute::IfName(n) => name = n,
-                LinkAttribute::Mtu(m) => mtu = u16::try_from(m).unwrap_or(1500),
-                _ => {}
-            }
-        }
-        if !name.is_empty() {
-            by_idx.insert(
-                idx,
-                KernelInterface {
-                    name,
-                    if_index: idx,
-                    mtu,
-                    up,
-                    ipv4: None,
-                    ipv6_link_local: None,
-                    ipv6_prefixes: Vec::new(),
-                },
-            );
-        }
-    }
-
-    let mut addrs = handle.address().get().execute();
-    while let Some(addr) = addrs
-        .try_next()
-        .await
-        .map_err(|source| NetError::Rtnetlink {
-            context: "discover addresses".to_string(),
-            source,
-        })?
-    {
-        if addr
-            .header
-            .flags
-            .intersects(AddressHeaderFlags::Tentative | AddressHeaderFlags::Dadfailed)
-        {
-            continue;
-        }
-        let idx = addr.header.index;
-        let prefix_len = addr.header.prefix_len;
-        let Some(entry) = by_idx.get_mut(&idx) else {
-            continue;
-        };
-        for attr in addr.attributes {
-            if let AddressAttribute::Address(ip) = attr {
-                match ip {
-                    IpAddr::V4(v4) => {
-                        if !v4.is_loopback()
-                            && entry.ipv4.is_none()
-                            && let Ok(net) = Ipv4Net::new(v4, prefix_len)
-                        {
-                            entry.ipv4 = Some(net);
-                        }
-                    }
-                    IpAddr::V6(v6) => {
-                        if v6.is_unicast_link_local() {
-                            if entry.ipv6_link_local.is_none() {
-                                entry.ipv6_link_local = Some(v6);
-                            }
-                        } else if !v6.is_loopback()
-                            && let Ok(net) = Ipv6Net::new(v6, prefix_len)
-                        {
-                            entry.ipv6_prefixes.push(net);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(by_idx.into_values().collect())
-}
-
-#[test]
-fn ipv6_ecmp_preserves_link_local_scope() -> Result<(), Box<dyn std::error::Error>> {
-    let indices = BTreeMap::from([("a".to_owned(), 3), ("b".to_owned(), 5)]);
-    let gateway = "fe80::1".parse::<Ipv6Addr>()?;
-    let entry = RouteEntry {
-        prefix: "2001:db8::/64".parse()?,
-        metric: 30,
-        nexthops: indices
-            .keys()
-            .map(|name| ospf_core::Nexthop {
-                interface: name.clone(),
-                gateway: Some(IpAddr::V6(gateway)),
-            })
-            .collect(),
-    };
-    let msg = RtnetlinkFibBackend::build_route_message(&entry, &indices)?;
-    assert!(
-        msg.attributes
-            .iter()
-            .any(|a| matches!(a, RouteAttribute::MultiPath(hops)
-        if hops.iter().map(|h|h.interface_index).eq([3,5]) && hops.iter().all(|h|
-            h.attributes == [RouteAttribute::Gateway(RouteAddress::Inet6(gateway))])))
-    );
-    assert!(
-        RtnetlinkFibBackend::build_route_message(&entry, &BTreeMap::from([("a".into(), 3)]))
-            .is_err()
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn withdrawal_selects_only_the_previous_protocol_priority() -> Result<(), ipnet::AddrParseError>
-    {
-        use netlink_packet_route::route::RouteAttribute;
-        for address in ["10.128.0.1/32", "2001:db8::1/128"] {
-            let prefix = address.parse()?;
-            let old = RtnetlinkFibBackend::withdrawal(prefix, 27);
-            assert_eq!(old.header.protocol, RouteProtocol::Other(RTPROT_OSPF));
-            assert_eq!(old.header.destination_prefix_length, prefix.prefix_len());
-            assert!(old.attributes.contains(&RouteAttribute::Priority(27)));
-            assert!(!old.attributes.contains(&RouteAttribute::Priority(29)));
-        }
-        Ok(())
-    }
-
-    use ospf_core::Nexthop;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn fake_fib_applies_install_and_remove() {
-        let fib = FakeFibBackend::new();
-        let p = IpNet::V4(Ipv4Net::new(Ipv4Addr::new(10, 1, 0, 0), 24).unwrap_or_default());
-        let entry = RouteEntry {
-            prefix: p,
-            nexthops: vec![Nexthop {
-                interface: "eth0".to_string(),
-                gateway: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))),
-            }],
-            metric: 10,
-        };
-        assert!(fib.apply(&[FibUpdate::Install(entry)]).await.is_ok());
-        assert_eq!(fib.snapshot().len(), 1);
-        assert!(fib.apply(&[FibUpdate::Remove(p)]).await.is_ok());
-        assert!(fib.snapshot().is_empty());
-    }
-
-    #[test]
-    fn build_route_message_supports_v4_ecmp_v6_and_missing_iface() {
-        let mut if_map = BTreeMap::new();
-        if_map.insert("eth0".to_string(), 2);
-        if_map.insert("eth1".to_string(), 3);
-
-        let v4_single = RouteEntry {
-            prefix: IpNet::V4(Ipv4Net::new(Ipv4Addr::new(10, 1, 0, 0), 24).unwrap_or_default()),
-            nexthops: vec![Nexthop {
-                interface: "eth0".to_string(),
-                gateway: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))),
-            }],
-            metric: 10,
-        };
-        assert!(
-            RtnetlinkFibBackend::build_route_message(&v4_single, &if_map).is_ok_and(|msg| {
-                msg.header.kind == netlink_packet_route::route::RouteType::Unicast
-                    && msg.header.table == netlink_packet_route::route::RouteHeader::RT_TABLE_MAIN
-                    && msg.header.scope == netlink_packet_route::route::RouteScope::Universe
-            })
-        );
-
-        let v4_ecmp = RouteEntry {
-            prefix: IpNet::V4(Ipv4Net::new(Ipv4Addr::new(10, 2, 0, 0), 24).unwrap_or_default()),
-            nexthops: vec![
-                Nexthop {
-                    interface: "eth0".to_string(),
-                    gateway: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))),
-                },
-                Nexthop {
-                    interface: "eth1".to_string(),
-                    gateway: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 2))),
-                },
-            ],
-            metric: 20,
-        };
-        assert!(RtnetlinkFibBackend::build_route_message(&v4_ecmp, &if_map).is_ok());
-
-        let v6_single = RouteEntry {
-            prefix: IpNet::V6(
-                Ipv6Net::new(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 64)
-                    .unwrap_or_default(),
-            ),
-            nexthops: vec![Nexthop {
-                interface: "eth0".to_string(),
-                gateway: Some(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2))),
-            }],
-            metric: 10,
-        };
-        assert!(
-            RtnetlinkFibBackend::build_route_message(&v6_single, &if_map).is_ok_and(|msg| {
-                msg.header.kind == netlink_packet_route::route::RouteType::Unicast
-                    && msg.header.table == netlink_packet_route::route::RouteHeader::RT_TABLE_MAIN
-                    && msg.header.scope == netlink_packet_route::route::RouteScope::Universe
-            })
-        );
-
-        let missing = RouteEntry {
-            prefix: v4_single.prefix,
-            nexthops: vec![Nexthop {
-                interface: "eth99".to_string(),
-                gateway: None,
-            }],
-            metric: 10,
-        };
-        assert!(RtnetlinkFibBackend::build_route_message(&missing, &if_map).is_err());
-    }
-
-    #[tokio::test]
-    async fn discover_interfaces_lists_loopback_unprivileged() {
-        let Ok((conn, handle, _)) = rtnetlink::new_connection() else {
-            return;
-        };
-        tokio::spawn(conn);
-        let ifaces = discover_interfaces(&handle).await;
-        assert!(ifaces.is_ok());
-        if let Ok(list) = ifaces {
-            assert!(list.iter().any(|i| i.name == "lo"));
-        }
     }
 }

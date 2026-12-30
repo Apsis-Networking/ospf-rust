@@ -10,7 +10,9 @@ pub mod lsdb;
 pub mod neighbor;
 pub mod originate;
 mod receive;
+mod routes;
 pub mod spf;
+mod timers;
 mod transmit;
 pub mod virtual_link;
 
@@ -29,7 +31,7 @@ use ospf_wire::{
 use crate::events::OspfAction;
 use crate::types::{
     EngineConfig, InterfaceConfig, InterfaceState, LsdbEntrySnapshot, NeighborSnapshot,
-    NeighborState, NetworkType, RouteEntry,
+    NeighborState, NetworkType,
 };
 use crate::v2::flooding::{flood_scoped, is_stub_area, process_received_lsas};
 use crate::v2::interface::{
@@ -37,7 +39,7 @@ use crate::v2::interface::{
 };
 use crate::v2::lsdb::LsdbV2;
 use crate::v2::neighbor::{NeighborEvent, NeighborV2};
-use crate::v2::originate::{originate_base_lsas, originate_summary_lsas};
+use crate::v2::originate::originate_base_lsas;
 use crate::v2::virtual_link::{
     VLINK_IFACE_PREFIX, VirtualLinkRuntime, collect_active_vlinks, sync_virtual_links,
 };
@@ -116,138 +118,6 @@ impl V2Engine {
     }
 
     /// Advance OSPFv2 timers: `WaitTimer`, Hello, NBMA Poll, `DeadTimer`, and DBD/LSR/LSU rxmt.
-    pub(crate) fn on_tick(
-        &mut self,
-        config: &EngineConfig,
-        now_ms: u64,
-        actions: &mut Vec<OspfAction>,
-    ) -> bool {
-        let mut topology_changed = false;
-
-        for iface in &config.interfaces {
-            if !iface.up || iface.passive {
-                continue;
-            }
-            let wait_expired = self.ifaces.get(&iface.name).is_some_and(|rt| {
-                rt.state == InterfaceState::Waiting
-                    && rt.wait_timer_ms.is_some_and(|due| now_ms >= due)
-            });
-            if wait_expired && self.run_dr_election(config, iface, now_ms, actions) {
-                topology_changed = true;
-            }
-        }
-
-        for iface in &config.interfaces {
-            if !iface.up || iface.passive || iface.network_type == NetworkType::Loopback {
-                continue;
-            }
-            let due = self
-                .ifaces
-                .get(&iface.name)
-                .map_or(0, |rt| rt.next_hello_ms);
-            if now_ms >= due {
-                self.emit_hello(config, iface, actions);
-                let interval_ms = u64::from(iface.hello_interval).max(1) * 1000;
-                if let Some(rt) = self.ifaces.get_mut(&iface.name) {
-                    rt.next_hello_ms = now_ms.saturating_add(interval_ms);
-                }
-            }
-        }
-
-        // Send periodic Hellos on active virtual links (RFC 2328 §15).
-        for vl in &mut self.vlinks {
-            if vl.state == InterfaceState::PointToPoint && now_ms >= vl.next_hello_ms {
-                vl.emit_hello(config.router_id, &self.neighbors, actions);
-                let interval_ms = u64::from(vl.config.hello_interval).max(1) * 1000;
-                vl.next_hello_ms = now_ms.saturating_add(interval_ms);
-            }
-        }
-
-        let expired: Vec<(String, Ipv4Addr)> = self
-            .neighbors
-            .iter()
-            .filter(|(_, n)| {
-                (config.restart_helper_secs == 0 || !n.helper.active(now_ms))
-                    && now_ms >= n.dead_at_ms
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut affected_ifaces = BTreeSet::new();
-        for key in expired {
-            if let Some(n) = self.neighbors.remove(&key) {
-                if n.state == NeighborState::Full {
-                    topology_changed = true;
-                }
-                affected_ifaces.insert(key.0);
-            }
-        }
-        for if_name in affected_ifaces {
-            if let Some(iface) = config.interfaces.iter().find(|i| i.name == if_name)
-                && matches!(
-                    iface.network_type,
-                    NetworkType::Broadcast | NetworkType::Nbma
-                )
-                && self.run_dr_election(config, iface, now_ms, actions)
-            {
-                topology_changed = true;
-            }
-        }
-
-        self.process_retransmissions(config, now_ms, actions);
-
-        if topology_changed {
-            self.originate_and_flood(config, now_ms, actions);
-        }
-        topology_changed
-    }
-
-    /// Age the LSDB by `elapsed_secs`, refresh self-originated LSAs at `LSRefreshTime`,
-    /// flood newly `MaxAge` LSAs, and flush safe `MaxAge` entries (RFC 2328 §14).
-    pub(crate) fn age_lsdb(
-        &mut self,
-        config: &EngineConfig,
-        elapsed_secs: u16,
-        now_ms: u64,
-        actions: &mut Vec<OspfAction>,
-    ) -> bool {
-        let has_exch_or_load = self
-            .neighbors
-            .values()
-            .any(|n| matches!(n.state, NeighborState::Exchange | NeighborState::Loading));
-        let rxmt_keys: BTreeSet<LsaKeyV2> = self
-            .neighbors
-            .values()
-            .flat_map(|n| n.ls_rxmt_list.keys().copied())
-            .collect();
-        let outcome =
-            self.lsdb
-                .age_and_maintain(config.router_id, elapsed_secs, has_exch_or_load, |k| {
-                    rxmt_keys.contains(k)
-                });
-
-        // Refresh self-originated LSAs hitting LSRefreshTime (1800s)
-        if !outcome.to_refresh.is_empty() {
-            self.originate_and_flood(config, now_ms, actions);
-        }
-
-        // Flood LSAs that just reached MaxAge (3600s)
-        for (scope_area, lsa) in outcome.newly_max_age {
-            flood_scoped(
-                config,
-                scope_area,
-                &[lsa],
-                None,
-                now_ms,
-                &mut self.ifaces,
-                &mut self.vlinks,
-                &mut self.neighbors,
-                actions,
-            );
-        }
-
-        outcome.topology_changed
-    }
-
     pub(crate) fn on_link_up(&mut self, iface: &InterfaceConfig, now_ms: u64) {
         self.ifaces
             .entry(iface.name.clone())
@@ -295,77 +165,6 @@ impl V2Engine {
         actions: &mut Vec<OspfAction>,
     ) {
         self.originate_and_flood(config, now_ms, actions);
-    }
-
-    pub(crate) fn compute_spf(
-        &mut self,
-        config: &EngineConfig,
-        now_ms: u64,
-        actions: &mut Vec<OspfAction>,
-    ) -> Vec<RouteEntry> {
-        let mut peer_ips: BTreeMap<(String, Ipv4Addr), Ipv4Addr> = self
-            .neighbors
-            .iter()
-            .filter(|(_, n)| n.state == NeighborState::Full)
-            .map(|(k, n)| (k.clone(), n.src_ip))
-            .collect();
-        for (if_name, rt) in &self.ifaces {
-            if !rt.dr.is_unspecified() {
-                peer_ips.insert((if_name.clone(), rt.dr), rt.dr);
-            }
-        }
-        for vl in &self.vlinks {
-            if let (Some(local_if), Some(peer_ip)) = (&vl.local_iface, vl.peer_ip) {
-                peer_ips.insert((local_if.clone(), vl.config.neighbor_router_id), peer_ip);
-            }
-        }
-
-        let (active_vlinks, transit_areas) = collect_active_vlinks(&self.vlinks, &self.neighbors);
-        let spf_out = spf::compute_full_spf_v2(config, &self.lsdb, &peer_ips, &transit_areas);
-
-        // Update virtual links from transit-area SPF reachability (RFC 2328 §15).
-        let mut vlink_changed = false;
-        for vl in &mut self.vlinks {
-            if vl.update_from_spf(&spf_out.vlink_endpoints, now_ms) {
-                vlink_changed = true;
-                if vl.state == InterfaceState::Down {
-                    self.neighbors.retain(|(name, _), _| name != &vl.iface_name);
-                }
-            }
-        }
-        if vlink_changed {
-            self.originate_and_flood(config, now_ms, actions);
-        }
-
-        // Originate ABR Type-3 & Type-4 Summary-LSAs (RFC 2328 §12.4.3).
-        let mut summaries = originate_summary_lsas(
-            config,
-            &spf_out.summary_candidates,
-            &spf_out.asbr_candidates,
-            !active_vlinks.is_empty(),
-            now_ms,
-            &mut self.lsdb,
-        );
-        let transit = spf_out
-            .asbr_candidates
-            .iter()
-            .filter(|r| config.area_type(r.source_area) == crate::AreaType::Normal)
-            .map(|r| r.asbr_id)
-            .collect();
-        self.translators
-            .elect(config, now_ms, spf_out.borders.iter().copied(), &transit);
-        external::sync_externals(
-            config,
-            now_ms,
-            &mut self.lsdb,
-            &mut summaries,
-            Some((&spf_out, &self.translators)),
-        );
-        if !summaries.is_empty() {
-            self.flood_pairs(config, summaries, now_ms, actions);
-        }
-
-        spf_out.routes
     }
 }
 
