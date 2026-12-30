@@ -101,3 +101,9 @@ Edit the YAML/JSON config file on disk, then either:
 ## Graceful Shutdown
 
 Sending `SIGTERM` or `SIGINT` causes `ospfd` to withdraw all kernel routes it installed (`RTPROT_OSPF = 188`), remove its control socket, and exit cleanly.
+
+### Control access
+
+Use a control directory owned by root or the daemon account without group
+or other write permission. The socket uses mode 0600. The daemon checks
+Linux peer credentials and permits requests only from root or its own UID.

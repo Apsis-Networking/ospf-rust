@@ -43,7 +43,7 @@ is present in the daemon.
 
 | Area | Feature | Status |
 | :--- | :--- | :--- |
-| Control plane | Unix control-socket permissions, peer credential checks, and request authorization | Unimplemented |
+| Control plane | Unix control-socket permissions, peer credential checks, and request authorization | Implemented |
 | Control plane | Bounded RPC reads, request timeouts, and non-blocking connection handling | Unimplemented |
 | Control plane | Accurate reload result reporting and cancellation of replaced socket tasks | Partial |
 | Process | Privilege/capability drop after opening raw sockets and netlink | Unimplemented |

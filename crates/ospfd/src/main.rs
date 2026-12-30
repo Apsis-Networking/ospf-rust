@@ -22,7 +22,8 @@ use ospf_rpc::{RpcRequest, RpcResponse, serve_connection};
 #[cfg(test)]
 use ospf_wire::ALL_SPF_ROUTERS_V6;
 use sockets::{Sockets, apply_actions};
-use tokio::net::UnixListener;
+mod access;
+use access::prepare_socket_listener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -103,16 +104,6 @@ fn init_tracing(format: &str) {
     }
 }
 
-fn prepare_socket_listener(path: &Path) -> Result<UnixListener> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    UnixListener::bind(path).with_context(|| format!("bind control socket {}", path.display()))
-}
-
 #[allow(clippy::too_many_lines)]
 async fn run_daemon(cli: Cli) -> Result<()> {
     let file_cfg = OspfConfig::from_file(&cli.config)
@@ -165,7 +156,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
                 apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
             accept_res = listener.accept() => {
-                if let Ok((stream, _)) = accept_res {
+                if let Ok(stream) = accept_res {
                     let ts = now_ms();
                     let snap = engine.snapshot(ts);
                     let mut should_reload = false;
@@ -214,7 +205,7 @@ async fn run_daemon(cli: Cli) -> Result<()> {
     if let Err(err) = fib.apply(&withdraw).await {
         warn!(%err, "failed to withdraw routes on shutdown");
     }
-    let _ = std::fs::remove_file(&cli.control_socket);
+
     Ok(())
 }
 
@@ -352,4 +343,14 @@ mod tests {
             assert!(prepare_socket_listener(&sock).is_ok());
         }
     }
+}
+
+#[tokio::test]
+async fn control_preserves_existing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("socket");
+    std::fs::write(&path, "keep")?;
+    assert!(prepare_socket_listener(&path).is_err());
+    assert_eq!(std::fs::read_to_string(path)?, "keep");
+    Ok(())
 }
