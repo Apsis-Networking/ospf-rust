@@ -10,6 +10,7 @@ pub(super) struct Sockets {
     pub(super) v6: BTreeMap<String, Arc<RawOspfV6Socket>>,
     pub(super) rx: mpsc::Receiver<InboundPacket>,
     readers: JoinSet<()>,
+    pub(super) auth: BTreeMap<String, super::trailer::Association>,
 }
 impl Drop for Sockets {
     fn drop(&mut self) {
@@ -18,6 +19,7 @@ impl Drop for Sockets {
 }
 impl Sockets {
     pub(super) fn bind(cfg: &EngineConfig, file: &OspfConfig) -> Result<Self> {
+        let mut auth = BTreeMap::new();
         let mut readers = JoinSet::new();
         let (pkt_tx, rx) = mpsc::channel(1024);
         let mut v4_socks = BTreeMap::new();
@@ -65,6 +67,9 @@ impl Sockets {
                     .iter()
                     .find(|f| f.name == iface.name)
                     .ok_or_else(|| anyhow::anyhow!("missing interface policy"))?;
+                if let Some(at) = &policy.auth_v3 {
+                    auth.insert(iface.name.clone(), super::trailer::Association::open(at)?);
+                }
                 let sock = RawOspfV6Socket::bind_with_esp(
                     &iface.name,
                     iface.if_index,
@@ -105,6 +110,7 @@ impl Sockets {
             v6: v6_socks,
             rx,
             readers,
+            auth,
         })
     }
 }
@@ -112,14 +118,13 @@ impl Sockets {
 pub(super) async fn apply_actions(
     actions: Vec<OspfAction>,
     cfg: &EngineConfig,
-    v4_socks: &BTreeMap<String, Arc<RawOspfV4Socket>>,
-    v6_socks: &BTreeMap<String, Arc<RawOspfV6Socket>>,
+    sockets: &mut Sockets,
     fib: &dyn FibBackend,
 ) {
     for action in actions {
         match action {
             OspfAction::SendV2 { iface, dst, bytes } => {
-                if let Some(sock) = v4_socks.get(&iface)
+                if let Some(sock) = sockets.v4.get(&iface)
                     && let Err(err) = sock.send_to(dst, &bytes).await
                 {
                     warn!(%iface, %dst, %err, "failed to send OSPFv2 packet");
@@ -127,25 +132,31 @@ pub(super) async fn apply_actions(
             }
             OspfAction::SendV3 {
                 iface,
-                src: _,
+                src,
                 dst,
-                bytes,
+                mut bytes,
             } => {
-                if let Some(sock) = v6_socks.get(&iface)
+                if let Some(auth) = sockets.auth.get_mut(&iface)
+                    && !auth.sign(&mut bytes, src)
+                {
+                    error!(%iface,"OSPFv3 signing failed");
+                    continue;
+                }
+                if let Some(sock) = sockets.v6.get(&iface)
                     && let Err(err) = sock.send_to(dst, &bytes).await
                 {
                     warn!(%iface, %dst, %err, "failed to send OSPFv3 packet");
                 }
             }
             OspfAction::SetAllDRoutersV3 { iface, join } => {
-                if let Some(sock) = v6_socks.get(&iface)
+                if let Some(sock) = sockets.v6.get(&iface)
                     && let Err(err) = sock.set_all_drouters(join)
                 {
                     warn!(%iface,%err,"IPv6 membership update failed");
                 }
             }
             OspfAction::SetAllDRoutersV2 { iface, join } => {
-                if let Some(sock) = v4_socks.get(&iface)
+                if let Some(sock) = sockets.v4.get(&iface)
                     && let Some(local_ip) = cfg
                         .interfaces
                         .iter()

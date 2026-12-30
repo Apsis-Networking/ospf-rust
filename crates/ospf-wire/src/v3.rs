@@ -3,6 +3,7 @@ mod header;
 mod lsa;
 mod prefix;
 mod routing;
+pub mod trailer;
 use crate::checksum::ospfv3_checksum;
 use crate::error::WireError;
 use crate::v2::{DbdFlags, PacketType};

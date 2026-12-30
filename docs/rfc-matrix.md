@@ -34,7 +34,7 @@ is present in the daemon.
 | RFC 5340 §4 | OSPFv3 instance ID configuration and nonzero instance handling | Implemented |
 | RFC 5340 §4 | OSPFv3 ECMP IPv6 FIB installation | Implemented |
 | RFC 4552 | OSPFv3 IPsec authentication with operator-provisioned ESP transport SAs | Partial |
-| RFC 7166 | OSPFv3 Authentication Trailer | Unimplemented |
+| RFC 7166 | OSPFv3 Authentication Trailer | Partial |
 | RFC 2328 §8.2 | Incoming OSPFv2 TTL=1 and on-link source validation | Implemented |
 | RFC 5340 | Incoming OSPFv3 hop-limit=1 and on-link source validation | Implemented |
 | RFC 3623 / RFC 5187 | OSPFv2/OSPFv3 graceful restart | Unimplemented |
@@ -58,3 +58,4 @@ is present in the daemon.
 - OSPFv3 database exchange and flooding separate link, area and AS scopes. Local LSAs refresh and obsolete advertisements flush. Reliable retransmission and database exchange pagination remain open.
 - RFC 4552 uses mandatory inbound and outbound XFRM socket policies. Security associations are externally provisioned. Live ESP interoperability remains unverified.
 - Reload stages all sockets and cancels retired readers. RPC result reporting remains open.
+- RFC 7166 supports one HMAC-SHA-256 association per link, authenticated source addresses, per-type replay checks and persistent transmit epochs. Timed key rollover and multiple simultaneous receive keys remain open.

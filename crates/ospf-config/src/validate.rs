@@ -82,6 +82,16 @@ fn validate_areas(cfg: &OspfConfig) -> Result<BTreeMap<Ipv4Addr, &ConfigAreaType
 fn validate_interfaces(cfg: &OspfConfig) -> Result<(), ConfigError> {
     let mut seen = BTreeSet::new();
     for iface in &cfg.interfaces {
+        if let Some(at) = &iface.auth_v3
+            && (!cfg.ipv6
+                || iface.ipsec_reqid.is_some()
+                || at.key.is_empty()
+                || !at.epoch_file.is_absolute())
+        {
+            return Err(ConfigError::Validation(
+                "auth_v3 requires ipv6, a key, an absolute epoch_file and no ipsec_reqid".into(),
+            ));
+        }
         if iface.ipsec_reqid.is_some() && !cfg.ipv6 {
             return Err(ConfigError::Validation("ipsec_reqid requires ipv6".into()));
         }

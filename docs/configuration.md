@@ -132,3 +132,13 @@ directions on that socket. Provision authenticated ESP security associations
 for unicast and multicast traffic in the router namespace before startup.
 The operator manages keys, algorithms and rollover. Failure to attach the
 policy rejects the socket set. Omit the field for ordinary IPv6 sockets.
+
+### OSPFv3 authentication trailer
+
+An interface may specify `auth_v3` with `sa_id` (16-bit), `key` (shared
+secret) and `epoch_file` (absolute path unique to the link and router).
+Use a protected persistent directory and restrict the configuration file to
+the daemon account. The daemon creates the sequence file with mode 0600
+and reserves a new transmit epoch on each bind. Keep it across restarts.
+Replace the key if sequence state is lost or restored from a backup.
+Use either this mechanism or `ipsec_reqid` on a link. Both require IPv6.

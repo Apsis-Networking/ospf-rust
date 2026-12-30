@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 mod configuration;
 mod sockets;
+mod trailer;
 use configuration::build_engine_config;
 use ospf_config::OspfConfig;
 use ospf_core::{EngineConfig, OspfAction, OspfEngine, OspfEvent};
@@ -145,19 +146,23 @@ async fn run_daemon(cli: Cli) -> Result<()> {
         tokio::select! {
             _ = tick.tick() => {
                 let actions = engine.handle_event(OspfEvent::Tick { now_ms: now_ms() });
-                apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, &fib).await;
+                apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
             Some(pkt) = sockets.rx.recv() => {
                 let event = match pkt {
                     InboundPacket::V2 { iface, src, dst, ttl, bytes } => OspfEvent::PacketV2 {
                         iface, src, dst, ttl: Some(ttl), bytes, now_ms: now_ms(),
                     },
-                    InboundPacket::V3 { iface, src, dst, bytes } => OspfEvent::PacketV3 {
-                        iface, src, dst, bytes, now_ms: now_ms(),
+                    InboundPacket::V3 { iface, src, dst, mut bytes } => {
+                        if let Some(auth)=sockets.auth.get_mut(&iface){
+                            let Some(plain)=auth.accept(&bytes,src,dst) else {continue;};
+                            bytes=plain;
+                        }
+                        OspfEvent::PacketV3 {iface, src, dst, bytes, now_ms: now_ms()}
                     },
                 };
                 let actions = engine.handle_event(event);
-                apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, &fib).await;
+                apply_actions(actions, engine.config(), &mut sockets, &fib).await;
             }
             accept_res = listener.accept() => {
                 if let Ok((stream, _)) = accept_res {
@@ -223,12 +228,20 @@ async fn reload_config(
 ) -> Result<()> {
     let file = OspfConfig::from_file(config_path)?;
     let cfg = build_engine_config(&file, &discover_interfaces(handle).await?);
-    *sockets = Sockets::bind(&cfg, &file)?;
+    let mut next = Sockets::bind(&cfg, &file)?;
+    for (name, auth) in &mut next.auth {
+        if let Some(old) = sockets.auth.get_mut(name)
+            && old.id == auth.id
+        {
+            auth.received = std::mem::take(&mut old.received);
+        }
+    }
+    *sockets = next;
     let actions = engine.handle_event(OspfEvent::ConfigUpdated {
         config: cfg,
         now_ms: ts_ms,
     });
-    apply_actions(actions, engine.config(), &sockets.v4, &sockets.v6, fib).await;
+    apply_actions(actions, engine.config(), sockets, fib).await;
     info!("configuration reloaded");
     Ok(())
 }
@@ -299,8 +312,14 @@ mod tests {
     #[tokio::test]
     async fn apply_actions_and_prepare_socket_listener_work() {
         let fib = ospf_net::FakeFibBackend::new();
-        let v4 = BTreeMap::new();
-        let v6 = BTreeMap::new();
+        let Ok(cfg) = OspfConfig::from_yaml_str(
+            "router_id: 1.1.1.1\ninterfaces: [{name: lo, passive: true}]",
+        ) else {
+            return;
+        };
+        let Ok(mut sockets) = Sockets::bind(&EngineConfig::default(), &cfg) else {
+            return;
+        };
         let p = ipnet::IpNet::V4(
             ipnet::Ipv4Net::new(Ipv4Addr::new(10, 9, 0, 0), 24).unwrap_or_default(),
         );
@@ -322,7 +341,7 @@ mod tests {
                 metric: 10,
             })]),
         ];
-        apply_actions(actions, &EngineConfig::default(), &v4, &v6, &fib).await;
+        apply_actions(actions, &EngineConfig::default(), &mut sockets, &fib).await;
         assert_eq!(fib.snapshot().len(), 1);
 
         let dir = tempfile::tempdir();

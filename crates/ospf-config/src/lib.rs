@@ -219,10 +219,32 @@ const fn default_external_metric() -> u32 {
     20
 }
 
+/// RFC 7166 HMAC-SHA-256 association.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrailerConfig {
+    /// Security association identifier.
+    pub sa_id: u16,
+    /// Shared secret.
+    pub key: String,
+    /// Dedicated persistent sequence generation file.
+    pub epoch_file: std::path::PathBuf,
+}
+impl std::fmt::Debug for TrailerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrailerConfig")
+            .field("sa_id", &self.sa_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Per-interface OSPF configuration block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceFileConfig {
+    /// Optional OSPFv3 authentication trailer.
+    #[serde(default)]
+    pub auth_v3: Option<TrailerConfig>,
     /// Require Linux ESP transport policies with this XFRM request ID.
     #[serde(default)]
     pub ipsec_reqid: Option<std::num::NonZeroU32>,
