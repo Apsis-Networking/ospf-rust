@@ -280,6 +280,11 @@ impl OspfEngine {
                     || i.dead_interval != old.dead_interval
                     || i.if_index != old.if_index
                     || i.network_type != old.network_type
+                    || (i.priority != old.priority
+                        && matches!(
+                            i.network_type,
+                            crate::NetworkType::Broadcast | crate::NetworkType::Nbma
+                        ))
                     || i.area != old.area
                     || i.ipv4 != old.ipv4
                     || i.ipv6_link_local != old.ipv6_link_local

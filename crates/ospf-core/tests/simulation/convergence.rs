@@ -69,3 +69,26 @@ fn hello_reload() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn priority_reload() -> Result {
+    let mut a = cfg(1)?;
+    a.interfaces[0].network_type = NetworkType::Broadcast;
+    let mut e = OspfEngine::new(a.clone());
+    e.handle_event(OspfEvent::Tick { now_ms: 4000 });
+    assert_eq!(
+        e.interface_state_v2("eth0"),
+        Some(ospf_core::InterfaceState::Dr)
+    );
+    a.interfaces[0].priority = 0;
+    e.handle_event(OspfEvent::ConfigUpdated {
+        config: a,
+        now_ms: 5000,
+    });
+    e.handle_event(OspfEvent::Tick { now_ms: 25000 });
+    assert_eq!(
+        e.interface_state_v2("eth0"),
+        Some(ospf_core::InterfaceState::DrOther)
+    );
+    Ok(())
+}
