@@ -11,7 +11,7 @@ impl V3Engine {
         }
         self.self_seq = LsaV2::next_seq(self.self_seq);
         let mut desired = Vec::new();
-        let areas = crate::v2::originate::active_areas(config, false);
+        let areas = super::active_areas(config);
         for &area in &areas {
             desired.extend(self.area_lsas(config, area, areas.len() > 1));
         }

@@ -328,3 +328,16 @@ fn options(c: &EngineConfig, area: Ipv4Addr) -> u32 {
         crate::AreaType::Stub { .. } => 0x11,
     }
 }
+
+fn active_areas(config: &EngineConfig) -> BTreeSet<Ipv4Addr> {
+    let mut areas: BTreeSet<_> = config
+        .interfaces
+        .iter()
+        .filter(|i| i.up && (i.ipv6_link_local.is_some() || !i.ipv6_prefixes.is_empty()))
+        .map(|i| i.area)
+        .collect();
+    if areas.is_empty() {
+        areas.insert(config.area);
+    }
+    areas
+}

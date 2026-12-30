@@ -81,7 +81,22 @@ impl Election {
         routers: impl Iterator<Item = (Ipv4Addr, Ipv4Addr, u8)>,
         transit: &BTreeSet<Ipv4Addr>,
     ) {
-        let areas = crate::v2::originate::active_areas(config, false);
+        self.elect_in(
+            config,
+            now,
+            routers,
+            transit,
+            crate::v2::originate::active_areas(config, false),
+        );
+    }
+    pub(crate) fn elect_in(
+        &mut self,
+        config: &EngineConfig,
+        now: u64,
+        routers: impl Iterator<Item = (Ipv4Addr, Ipv4Addr, u8)>,
+        transit: &BTreeSet<Ipv4Addr>,
+        areas: BTreeSet<Ipv4Addr>,
+    ) {
         if !areas
             .iter()
             .any(|a| config.area_type(*a) == AreaType::Normal)

@@ -301,3 +301,29 @@ fn shared_lan_ipv6_prefix() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn family_specific_area() -> Result {
+    let area = Ipv4Addr::from(1);
+    let mut a = cfg(1)?;
+    a.interfaces[0].area = area;
+    let mut b = cfg(2)?;
+    for i in &mut b.interfaces {
+        i.area = area;
+    }
+    let mut bus = pair(a, b.clone());
+    let prefix = "2001:db8::1/128".parse::<IpNet>()?;
+    let learned = |bus: &VirtualBus| bus.routers["b"].routes().iter().any(|r| r.prefix == prefix);
+    assert!(learned(&bus));
+    b.interfaces.push(InterfaceConfig {
+        name: "v4only".to_owned(),
+        if_index: 3,
+        ipv4: Some("10.2.0.1/24".parse()?),
+        area: Ipv4Addr::UNSPECIFIED,
+        ..Default::default()
+    });
+    reload(&mut bus, "b", b);
+    advance(&mut bus, 10);
+    assert!(learned(&bus), "{:?}", bus.routers["b"].routes());
+    Ok(())
+}

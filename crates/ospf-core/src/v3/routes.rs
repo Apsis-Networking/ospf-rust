@@ -39,7 +39,7 @@ impl V3Engine {
             .collect();
         let mut areas = Areas::new();
         let mut intra = Paths::new();
-        for area in crate::v2::originate::active_areas(config, false) {
+        for area in super::active_areas(config) {
             let db = self
                 .lsdb
                 .iter()
@@ -69,7 +69,13 @@ impl V3Engine {
         let routers = areas
             .iter()
             .flat_map(|(a, p)| p.routers.iter().map(move |(id, r)| (*a, *id, r.2)));
-        self.translators.elect(config, now_ms, routers, &transit);
+        self.translators.elect_in(
+            config,
+            now_ms,
+            routers,
+            &transit,
+            areas.keys().copied().collect(),
+        );
         self.advertise_border(config, &areas, &inter, actions);
         for (prefix, path) in inter {
             intra.entry(prefix).or_insert(path);
